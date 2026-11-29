@@ -25,6 +25,7 @@ class ChatGateway {
     record Reply(String text) {}
 
     private static final TypeReference<Map<String, Object>> OBJECT = new TypeReference<>() {};
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(ChatGateway.class);
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final URI endpoint;
@@ -69,6 +70,18 @@ class ChatGateway {
     @GetMapping("/chat")
     Map<String, Object> own(Principal user) {
         return conversation(thread(user.getName()));
+    }
+
+    @PostMapping("/chat/messages/{id}/resolved")
+    Map<String, Object> markResolved(Principal buyer, @PathVariable long id) {
+        int changed = db.update("""
+            update chat_messages m set payload=jsonb_set(payload,'{supportResolvedAt}',
+                coalesce(payload->'supportResolvedAt',to_jsonb(now())))
+            from chat_threads t where m.id=? and t.id=m.thread_id and t.buyer=? and m.role='assistant'
+              and m.payload->>'supportKind' in ('orders','account','returns','policy')
+            """,id,buyer.getName());
+        if (changed == 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"服务回复不存在");
+        return Map.of("resolved",true);
     }
 
     @GetMapping("/staff/chats")
@@ -169,6 +182,8 @@ class ChatGateway {
             // Third-party offers are shown for this turn only. The transcript retains local receipts.
             var persistentAnswer = new LinkedHashMap<>(answer);
             var external = persistentAnswer.remove("external");
+            var metrics = persistentAnswer.remove("metrics");
+            if (metrics != null) LOG.info("commerce_agent taskId={} requestId={} metrics={}", id, turn.requestId(), metrics);
             var saved = append(id, "assistant", turn.requestId(), persistentAnswer);
             if (external != null) saved.put("external", external);
             emit(response, "message", saved);

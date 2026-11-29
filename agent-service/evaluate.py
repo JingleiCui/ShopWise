@@ -56,8 +56,12 @@ class Demo(Tools):
             return self.quotes[path.split("/")[-1]]
         if path == "/orders":
             return self.orders
-        if path.endswith("/returns"):
-            return {"id":"R-DEMO-001"}
+        if path == "/returns":
+            return [{"id":"R-DEMO-001","title":"布罩阅读台灯","status":"REQUESTED"}]
+        if path == "/me":
+            return {"username":"fixture-buyer","role":"BUYER"}
+        if path == "/v1/merchant/binding":
+            return {"enabled":True,"bound":False}
         if path.startswith("/orders/"):
             return next(o for o in self.orders if path.endswith(o["id"]))
         if path == "/policies":
@@ -75,7 +79,7 @@ CASES = [
     ("取消报价","abandon",["GET /quotes/q1"],lambda r:"退出" in r["text"]),
     ("我的订单到哪了","orders",["GET /orders","GET /orders/SW-DEMO-001"],lambda r:"已签收" in r["text"]),
     ("我的订单可以退货吗","policy",["GET /policies","GET /orders","GET /orders/SW-DEMO-001"],lambda r:"仍在申请期限内" in r["text"] and r["citations"][0]["version"]=="1.0"),
-    ("给订单 SW-DEMO-001 申请退货 SKU 470 一件，原因是规格不合适","return",["GET /orders","GET /orders/SW-DEMO-001","POST /orders/SW-DEMO-001/returns"],lambda r:"R-DEMO-001" in r["text"]),
+    ("给订单 SW-DEMO-001 申请退货 SKU 470 一件，原因是规格不合适","return",["GET /orders","GET /orders/SW-DEMO-001"],lambda r:r["returnDraft"]["line"]["skuId"]==470 and r["returnDraft"]["quantity"]==1),
     ("转人工客服","handoff",[],lambda r:r.get("handoff") is True),
 ]
 

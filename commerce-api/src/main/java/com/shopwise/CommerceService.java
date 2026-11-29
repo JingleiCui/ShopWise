@@ -234,7 +234,16 @@ from orders o join quotes q on q.id=o.quote_id
 """;
 
   private Map<String, Object> hydrateOrder(Map<String, Object> result) {
-    result.put("lines", lines((String) result.get("quoteId")));
+    result.put("lines", db.queryForList(
+        """
+select l.sku_id as "skuId",p.id as "productId",p.image,l.title,l.label,l.price,l.quantity,
+       l.quantity - coalesce(r.used, 0) as "remainingReturnQuantity"
+from quote_lines l join skus s on s.id=l.sku_id join products p on p.id=s.product_id
+left join (
+  select sku_id,sum(quantity) as used from returns where order_id=? and status<>'REJECTED' group by sku_id
+) r on r.sku_id=l.sku_id
+where l.quote_id=? order by l.sku_id
+""", result.get("id"), result.get("quoteId")));
     result.put(
         "events",
         db.queryForList(
@@ -339,7 +348,7 @@ update orders set status=?, tracking=case when ?='SHIPPED' then ? else tracking 
 
   private static final String RETURN_SQL =
       """
-select r.id,r.order_id as "orderId",r.sku_id as "skuId",o.buyer,l.title,l.label,r.quantity,r.reason,r.status,r.amount,r.created_at as "createdAt"
+select r.id,r.order_id as "orderId",r.sku_id as "skuId",o.buyer,l.title,l.label,r.quantity,r.reason,r.status,r.amount,r.created_at as "createdAt",r.request_key as "requestKey"
 from returns r join orders o on o.id=r.order_id join quote_lines l on l.quote_id=o.quote_id and l.sku_id=r.sku_id
 """;
 

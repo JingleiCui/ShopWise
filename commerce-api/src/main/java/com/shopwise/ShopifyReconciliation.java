@@ -65,7 +65,8 @@ class ShopifyReconciliation {
               orders(first:5,query:$query,after:$cursor,sortKey:UPDATED_AT) {
                 pageInfo { hasNextPage endCursor }
                 nodes {
-                  id name updatedAt cancelledAt displayFinancialStatus displayFulfillmentStatus
+                  id name createdAt updatedAt cancelledAt displayFinancialStatus displayFulfillmentStatus
+                  customAttributes { key value }
                   customer { id } currentTotalPriceSet { presentmentMoney { amount currencyCode } }
                   fulfillmentsCount { count }
                   fulfillments(first:6) {
@@ -94,6 +95,9 @@ class ShopifyReconciliation {
         var price=order.path("currentTotalPriceSet").path("presentmentMoney");
         var snapshot=new LinkedHashMap<String,Object>();
         snapshot.put("name",order.path("name").asString(null));
+        snapshot.put("created_at",order.path("createdAt").asString(null));
+        var checkout = MerchantOrderProjection.checkoutReference(order.path("customAttributes"),"key");
+        if (checkout != null) snapshot.put(MerchantCheckout.ATTRIBUTION,checkout);
         snapshot.put("currency",price.path("currencyCode").asString(null));
         snapshot.put("current_total_price",price.path("amount").asString(null));
         snapshot.put("financial_status",order.path("displayFinancialStatus").asString("").toLowerCase(Locale.ROOT));

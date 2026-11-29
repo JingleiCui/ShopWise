@@ -22,6 +22,7 @@ import tools.jackson.databind.*;
 @RestController
 @RequestMapping("/api/v1/merchant/binding")
 class ShopifyBuyerBinding {
+    private static final String RESUME = ShopifyBuyerBinding.class.getName() + ".resume";
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final String shop,clientId,redirect;
@@ -49,10 +50,12 @@ class ShopifyBuyerBinding {
     }
 
     @PostMapping("/start")
-    Map<String,String> start(java.security.Principal buyer,HttpSession session,HttpServletResponse response) {
+    Map<String,String> start(java.security.Principal buyer,HttpSession session,HttpServletResponse response,
+                             @RequestParam(required=false) String resume) {
         response.setHeader("Cache-Control","no-store");
         if (authorize==null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"店铺身份绑定尚未开放");
         String state=secret(), verifier=secret();
+        if ("assistant".equals(resume)) session.setAttribute(RESUME, state);
         db.update("""
             insert into merchant_binding_flow(state,buyer,session_id,verifier,expires_at)
             values (?,?,?,?,now()+interval '8 minutes')
@@ -90,7 +93,11 @@ class ShopifyBuyerBinding {
         } catch(DuplicateKeyException conflict) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,"该商家身份已绑定其他账户");
         }
-        return ResponseEntity.status(HttpStatus.SEE_OTHER).location(URI.create("/#/merchant")).cacheControl(CacheControl.noStore()).build();
+        boolean resumeAssistant = state.equals(session.getAttribute(RESUME));
+        if (resumeAssistant) session.removeAttribute(RESUME);
+        return ResponseEntity.status(HttpStatus.SEE_OTHER)
+            .location(URI.create(resumeAssistant ? "/#/discover?assistant=1" : "/#/merchant"))
+            .cacheControl(CacheControl.noStore()).build();
     }
 
     @DeleteMapping

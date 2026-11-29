@@ -114,6 +114,7 @@ def configure_demo(args, env):
     env["SHOPWISE_DB_MODE"] = demo_database_mode(env) if args.action == "demo" and not args.db_mode else "compose"
     env.update(
         AGENT_MODE="offline", SHOPIFY_ENABLED="true", EBAY_ENABLED="false", SHOPWISE_DB_TESTS="false",
+        SHOPWISE_DEMO_ORDERS="true",
         SERVICE_KEY=uuid.uuid4().hex, COMMERCE_HOSTS=HOST, BIND_ADDRESS=HOST, AGENT_HOST=HOST,
         SHOPWISE_ECB_RATES_CACHE=str(ROOT / ".local/run" / (args.project or DEMO_PROJECT) / "ecb-rates.xml"),
     )

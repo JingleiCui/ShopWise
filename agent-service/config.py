@@ -10,6 +10,9 @@ PORT = int(os.getenv("AGENT_PORT", "18082"))
 API_KEY = os.getenv("DASHSCOPE_API_KEY") or os.getenv("QWEN_API_KEY")
 MODEL = os.getenv("QWEN_MODEL", "qwen-plus")
 MODEL_URL = os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+MODEL_TRANSPORT = os.getenv("QWEN_TRANSPORT", "openai")
+if MODEL_TRANSPORT == "ollama":
+    API_KEY = API_KEY or "ollama-local"
 MODE = os.getenv("AGENT_MODE", "auto")
 if os.getenv("SHOPWISE_ENV") == "prod":
     if len(SERVICE_KEY) < 32 or not os.getenv("DATABASE_URL"):

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { api } from "./store";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Check, GitCompareArrows, MapPin, MessageCircle, Search, SlidersHorizontal, X } from "lucide-vue-next";
 import DiscoveryPhoto from "./DiscoveryPhoto.vue";
 import StoreHeader from "./StoreHeader.vue";
@@ -183,7 +184,7 @@ async function recheck() {
   }
 }
 
-interface Message { question: string; result?: AssistantResult; error?: string }
+interface Message { question: string; requestId: string; result?: AssistantResult; error?: string }
 const assistantOpen = ref(false);
 const assistantInput = ref<HTMLTextAreaElement>();
 const assistantTrigger = ref<HTMLElement>();
@@ -192,13 +193,18 @@ const thread = ref<Message[]>([]);
 const question = ref("");
 const thinking = ref(false);
 const progress = ref("");
-const contextKey = (offers: Offer[]) => offers.map(keyOf).join("\n");
-const threads = new Map<string, Message[]>();
+const credentials = ref({ username: "", password: "" });
+const identityBusy = ref(false);
+const identityError = ref("");
+const supportReason = ref("");
+const supportReceipt = ref("");
+let supportRequest: { body: string; id: string } | undefined;
+const latestMessage = computed(() => thread.value[thread.value.length - 1]);
+const lastResult = computed(() => latestMessage.value?.result);
 let assistantOrigin: HTMLElement | null = null;
 async function openAssistant(offers: Offer[] = []) {
   assistantOrigin = document.activeElement as HTMLElement | null;
   assistantContext.value = [...offers];
-  thread.value = threads.get(contextKey(offers)) ?? [];
   question.value = "";
   assistantOpen.value = true;
   await nextTick();
@@ -209,30 +215,84 @@ async function closeAssistant() {
   await nextTick();
   (assistantOrigin?.isConnected ? assistantOrigin : assistantTrigger.value)?.focus({ preventScroll: true });
 }
-async function ask(text = question.value) {
+async function ask(text = question.value, requestId: string = crypto.randomUUID()) {
   const input = text.trim();
-  if (!input || thinking.value) return;
+  if (!input || thinking.value || (identityBusy.value && supportRequest)) return;
+  supportReason.value = "";
+  supportReceipt.value = "";
+  supportRequest = undefined;
   const references = assistantContext.value.map(({ provider, variantId }) => ({ provider, variantId }));
-  const key = contextKey(assistantContext.value);
-  const conversation = [...thread.value, { question: input }] as Message[];
-  const last = conversation[conversation.length - 1];
-  threads.set(key, conversation);
-  thread.value = conversation;
+  const last = ref<Message>({ question: input, requestId });
+  thread.value.push(last.value);
   question.value = "";
   thinking.value = true;
   progress.value = references.length ? "正在核对所选商品…" : "正在查询商品…";
   try {
-    last.result = await askAssistant(input, references, status => {
-      if (!references.length) progress.value = status;
-    });
+    const result = await askAssistant(input, references, status => {
+      progress.value = status;
+    }, requestId);
+    if (result.serviceAction === "login" || result.serviceAction === "bind") {
+      thread.value = thread.value.filter(item => !item.result?.orders);
+    }
+    last.value.result = result;
   } catch (error) {
-    last.error = (error as Error).message;
+    last.value.error = (error as Error).message;
   } finally {
-    if (contextKey(assistantContext.value) === key) thread.value = [...conversation];
     thinking.value = false;
     progress.value = "";
   }
 }
+async function submitSupport() {
+  const draft = lastResult.value?.supportDraft;
+  const reason = supportReason.value.trim();
+  if (!draft || !reason || identityBusy.value || thinking.value) return;
+  const payload = { orderId: draft.orderId, reason: reason + "\n已核对订单履约状态：" + draft.fulfillment };
+  const body = JSON.stringify(payload);
+  if (body !== supportRequest?.body) supportRequest = { body, id: crypto.randomUUID() };
+  identityBusy.value = true;
+  identityError.value = "";
+  try {
+    const receipt = await api("/v1/merchant/support", "POST", { ...payload, requestId: supportRequest.id });
+    supportReceipt.value = receipt.id;
+  } catch (error) {
+    identityError.value = (error as Error).message;
+  } finally {
+    identityBusy.value = false;
+  }
+}
+async function signIn() {
+  if (identityBusy.value || thinking.value) return;
+  identityBusy.value = true;
+  identityError.value = "";
+  const retry = latestMessage.value?.question;
+  try {
+    await api("/login", "POST", credentials.value);
+    thread.value = thread.value.filter(item => !item.result?.orders || item.result.serviceAction === "login");
+    if (retry) await ask(retry);
+  } catch (error) {
+    identityError.value = (error as Error).message;
+  } finally {
+    credentials.value.password = "";
+    identityBusy.value = false;
+  }
+}
+async function bindFromAssistant() {
+  if (identityBusy.value) return;
+  identityBusy.value = true;
+  identityError.value = "";
+  try {
+    const result = await api("/v1/merchant/binding/start?resume=assistant", "POST", {});
+    location.assign(result.authorizationUrl);
+  } catch (error) {
+    identityError.value = (error as Error).message;
+    identityBusy.value = false;
+  }
+}
+onMounted(() => {
+  if (new URLSearchParams(location.hash.split("?")[1]).get("assistant") === "1") {
+    void openAssistant().then(() => ask("查我的订单"));
+  }
+});
 </script>
 
 <template>
@@ -426,19 +486,26 @@ async function ask(text = question.value) {
         <ul v-if="assistantContext.length" class="assistant-context" aria-label="助手参考的商品">
           <li v-for="offer in assistantContext" :key="keyOf(offer)">{{ offer.title }}</li>
         </ul>
-        <p v-else class="assistant-hint">告诉我想买什么、收货城市和商品价预算。</p>
+        <p v-else class="assistant-hint">可以找在线商品，也可以查询本人订单、物流和售后进度。</p>
         <div v-if="assistantContext.length" class="assistant-suggestions">
           <button class="market-action secondary compact" type="button" :disabled="thinking"
                   @click="ask(assistantContext.length > 1 ? '帮我看差异' : '核对商品价格')">
             {{ assistantContext.length > 1 ? "帮我看差异" : "核对商品价格" }}
           </button>
           <button class="market-action secondary compact" type="button" :disabled="thinking" @click="ask('运费和税费怎么算？')">运费和税费</button>
+          <button class="market-action text-action compact" type="button" @click="assistantContext = []">清除商品引用</button>
+        </div>
+        <div v-else class="assistant-suggestions">
+          <button class="market-action secondary compact" type="button" :disabled="thinking" @click="ask('查我的订单')">我的订单</button>
+          <button class="market-action secondary compact" type="button" :disabled="thinking" @click="ask('查物流')">查物流</button>
+          <button class="market-action secondary compact" type="button" :disabled="thinking" @click="ask('查售后进度')">售后进度</button>
+          <button class="market-action secondary compact" type="button" :disabled="thinking" @click="ask('转人工客服')">转人工</button>
         </div>
         <div class="assistant-thread" aria-live="polite" aria-relevant="additions text">
           <article v-for="(message, index) in thread" :key="index">
             <p class="question-bubble">{{ message.question }}</p>
             <p v-if="message.error" class="market-notice" role="alert">{{ message.error }}
-              <button type="button" :disabled="thinking" @click="ask(message.question)">重试</button></p>
+              <button type="button" :disabled="thinking" @click="ask(message.question, message.requestId)">重试</button></p>
             <template v-if="message.result">
               <p class="answer-bubble">{{ message.result.text }}</p>
               <p v-if="message.result.filters.city || message.result.filters.budget != null" class="assistant-hint">
@@ -451,14 +518,48 @@ async function ask(text = question.value) {
                   <button type="button" @click="showDetail(offer)"><span>{{ offer.title }}</span><strong>{{ priceText(offer) }}</strong></button>
                 </li>
               </ul>
+              <section v-for="order in message.result.orders" :key="order.number" class="assistant-service-card">
+                <h3>订单 {{ order.number }}</h3>
+                <p>{{ order.payment }} · {{ order.fulfillment }}</p>
+                <p v-for="parcel in order.parcels" :key="parcel.trackingNumber">
+                  {{ parcel.carrier || "承运商待商家提供" }} · {{ parcel.trackingNumber }}
+                </p>
+                <button v-if="message.result.orders!.length > 1 && /^#?[A-Za-z0-9-]*\d[A-Za-z0-9-]*$/.test(order.number)"
+                  class="market-action text-action compact" :disabled="thinking"
+                  @click="ask('查订单 #' + order.number.replace(/^#/, ''))">查询这笔订单</button>
+              </section>
+              <section v-for="item in message.result.returns" :key="item.id" class="assistant-service-card">
+                <h3>订单 {{ item.orderNumber }} · {{ item.status }}</h3>
+                <p>申请编号 {{ item.id }} · {{ item.quantity }} 件</p>
+                <p v-if="item.refundAmount && item.refundCurrency">退款 {{ item.refundCurrency }} {{ item.refundAmount }}</p>
+              </section>
+              <a v-if="message.result.serviceAction === 'merchant'" href="#/merchant" class="market-action text-action compact">
+                打开合作店订单
+              </a>
             </template>
           </article>
           <p v-if="thinking" class="assistant-hint" role="status">{{ progress }}</p>
         </div>
+        <form v-if="lastResult?.serviceAction === 'login'" class="assistant-auth" @submit.prevent="signIn">
+          <label>账号<input v-model="credentials.username" autocomplete="username" required /></label>
+          <label>密码<input v-model="credentials.password" type="password" autocomplete="current-password" required /></label>
+          <button type="submit" class="market-action primary" :disabled="identityBusy || thinking">登录并继续查询</button>
+        </form>
+        <button v-if="lastResult?.serviceAction === 'bind'" type="button" class="market-action primary"
+          :disabled="identityBusy" @click="bindFromAssistant">绑定 Shopify 买家账号</button>
+        <form v-if="lastResult?.supportDraft && !supportReceipt" class="assistant-auth" @submit.prevent="submitSupport">
+          <label>订单 {{ lastResult.supportDraft.number }} 的问题说明
+            <input v-model="supportReason" maxlength="700" required />
+          </label>
+          <small>工单将附上已核对的订单履约状态。</small>
+          <button class="market-action primary" :disabled="identityBusy || thinking || !supportReason.trim()">提交客服工单</button>
+        </form>
+        <p v-if="supportReceipt" role="status" class="market-notice">工单已提交 · {{ supportReceipt }}</p>
+        <p v-if="identityError" role="alert" class="market-notice">{{ identityError }}</p>
         <form class="assistant-form" @submit.prevent="ask()">
           <textarea ref="assistantInput" v-model="question" aria-label="购物需求" maxlength="400"
-                    rows="2" :placeholder="assistantContext.length ? '问问规格、价格或库存' : '例如：找一盏商品价 300 元以内的阅读灯'" />
-          <button class="market-action primary" type="submit" :disabled="thinking || !question.trim()">发送</button>
+                    rows="2" placeholder="找商品、查订单，或问售后进度" />
+          <button class="market-action primary" type="submit" :disabled="identityBusy || thinking || !question.trim()">发送</button>
         </form>
       </aside>
     </div>

@@ -1,0 +1,105 @@
+.platform-header, .platform-hero { background: #111936; color: #fff; }
+.platform-header { border-color: #ffffff20; }
+.platform-header .brand { font-family: inherit; font-weight: 800; letter-spacing: -.045em; }
+.platform-header .mark { background: #343063; }
+.platform-header .bag b { background: #383365; }
+.platform-header nav button:hover, .platform-header .tools button:hover { color: #d2c8ff; }
+.platform-hero { isolation: isolate; position: relative; }
+.platform-hero::before {
+  background: linear-gradient(90deg, #111936 0%, #11193600 48%), url("/media/platform-hero.webp") center / cover;
+  content: "";
+  inset: 0 0 0 40%;
+  position: absolute;
+  z-index: -1;
+}
+.platform-hero-inner { min-height: 430px; display: grid; align-items: center; padding-block: 48px; }
+.platform-copy { max-width: 660px; }
+.platform-copy h1 {
+  font-family: inherit;
+  font-size: clamp(42px, 5.2vw, 74px);
+  letter-spacing: -.04em;
+  line-height: 1.14;
+  margin: 0 0 30px;
+  animation: platform-enter 520ms ease-out both;
+}
+@keyframes platform-enter {
+  from { transform: translateY(10px); }
+  to { transform: translateY(0); }
+}
+.mode-label { display: none; }
+.platform-input {
+  display: flex; align-items: center; gap: 12px; width: min(100%, 600px);
+  padding: 6px 7px 6px 14px; border-radius: 12px;
+  background: #fff; color: #34364c;
+}
+.platform-input input {
+  flex: 1; min-width: 0; min-height: 44px; border: 0; padding: 0;
+  background: transparent; color: #151831;
+}
+.platform-input button {
+  width: 46px; height: 44px; display: grid; place-items: center;
+  background: #5040cd; color: white; border-radius: 8px;
+}
+.platform-input button:hover:not(:disabled) { background: #3d30ad; }
+.platform-input button:disabled { opacity: 1; background: #625785; }
+.platform-shortcuts { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.platform-shortcuts button {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 40px;
+  border-radius: 7px; border: 1px solid #ffffff38; background: #202b4d; padding: 8px 12px;
+}
+.platform-shortcuts button:hover { background: #303761; }
+.platform-content { display: grid; grid-template-columns: minmax(0, 1fr) minmax(215px, 25%); gap: 34px; padding-top: 36px; }
+.platform-content #catalog { min-width: 0; }
+.more-products { display: flex; margin: 22px auto 0; }
+.platform-services { border-left: 1px solid #d8dbe3; padding-left: 24px; }
+.platform-services h2 { font-size: 25px; margin: 0 0 18px; }
+.platform-services button, .platform-services a {
+  display: flex; align-items: center; justify-content: space-between; width: 100%;
+  text-align: left; padding: 12px 0; gap: 10px; border-bottom: 1px solid #d8dbe3;
+}
+.platform-services .service-primary {
+  justify-content: flex-start; background: #eff0fa; border: 0; border-radius: 10px; padding: 16px 12px;
+}
+.service-primary small { display: block; margin-top: 4px; }
+.service-primary svg:last-child { margin-left: auto; }
+.platform-services :is(button, a):hover { color: #4730b4; }
+.dark, .float .assistantBtn { background: #4b36c2; }
+.dark:hover, .float .assistantBtn:hover { background: #352594; }
+.service-workspace { width: min(100%, 930px); background: #fff; }
+.service-workspace .drawerHead { background: #fff; }
+.workspace-grid { display: grid; flex: 1; min-height: 0; }
+.workspace-grid.with-order { grid-template-columns: minmax(0, 1fr) minmax(290px, 42%); }
+.workspace-thread { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.workspace-thread .bubble { background: #f3f4f9; }
+.workspace-thread .bubble.own { background: #ece8ff; color: #241d59; }
+.workspace-thread .chatCard { text-align: left; }
+.workspace-thread .chatCard small { display: block; margin-top: 4px; letter-spacing: normal; }
+.workspace-thread .composer { background: #fff; }
+.workspace-order { padding: 24px; border-left: 1px solid #d8dbe3; overflow: auto; overflow-wrap: anywhere; }
+.workspace-order h3 { font-size: 22px; margin-top: 0; }
+.workspace-order form { display: grid; gap: 12px; }
+.workspace-order label { display: grid; gap: 5px; }
+.workspace-order input { min-width: 0; width: 100%; padding: 8px; border: 1px solid #a1a5b7; border-radius: 6px; }
+@media (max-width: 960px) {
+  .platform-content { grid-template-columns: minmax(0, 1fr) minmax(190px, 25%); gap: 20px; }
+  .platform-services { padding-left: 16px; }
+}
+@media (max-width: 700px) {
+  .platform-hero::before { inset: 0; opacity: .55; background-position: 62% center; }
+  .platform-hero-inner { min-height: 350px; padding-block: 36px; }
+  .platform-copy h1 { font-size: clamp(34px, 8.5vw, 52px); text-shadow: 0 1px 9px #111936; }
+  .platform-header .nav { flex-wrap: wrap; height: auto; min-height: 60px; padding-block: 8px; }
+  .platform-header nav { order: 3; width: 100%; justify-content: space-between; }
+  .platform-header > .nav > nav > button:first-child { display: inline; }
+  .platform-header .tools { white-space: nowrap; }
+  .platform-content { display: flex; flex-direction: column; padding-top: 24px; }
+  .platform-services { border-left: 0; padding: 0; order: -1; display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+  .platform-services h2, .platform-services .service-primary { grid-column: 1 / -1; }
+  .platform-shortcuts { gap: 5px; }
+  .platform-shortcuts button { padding-inline: 7px; font-size: 13px; }
+  .workspace-grid.with-order { grid-template-columns: 1fr; grid-template-rows: minmax(240px, 1fr) auto; min-height: auto; }
+  .workspace-order { overflow: visible; border-left: 0; border-top: 1px solid #d8dbe3; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .platform-copy h1 { animation: none; }
+}

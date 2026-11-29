@@ -1,5 +1,7 @@
 # ShopWise 发布与验收
 
+完整浏览器验收、真实模型门槛和交易指标见 [交付验收](verification.md)。
+
 ## 启动与部署
 
 Windows、macOS 本地操作见 [双平台开发](development.md)。生产使用 Linux 镜像，分别以 commerce-api、agent-service 作为构建上下文。Java 使用 JDBC 共享 HTTP 会话和数据库级会话锁。试点按 Java 和 Agent 各单副本开始。多副本发布前验收目录总配额、数据库连接预算与检查点清理协调。Java 会话锁使用独立连接池，每个 Java 实例最多 24 条锁连接，另计业务连接池和 Agent 检查点连接池。前端运行 npm ci 与 npm run build，将 web/dist 上传静态托管。CDN 同源反代 /api、/webhooks 到 Java，禁用这些路径的缓存，对 SSE 关闭缓冲。Agent 仅开放给 Java。容器探针使用 Java 的 `/api/health/live` 和 `/api/health/ready`、Agent 的 `/health/live` 和 `/health/ready`。两个就绪端点检查各自的 PostgreSQL。Java 上游连接使用受控的私有网段。若私有服务名不同于 commerce-api，需要通过 COMMERCE_HOSTS 将实际服务名加入允许列表。

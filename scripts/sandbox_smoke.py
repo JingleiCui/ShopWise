@@ -132,8 +132,23 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=20173)
     parser.add_argument("--query", default="desk lamp")
     parser.add_argument("--ebay-query", help="Use a separate known listing term for eBay Sandbox")
+    parser.add_argument("--require-shopify-dev", action="store_true", help="Fail when Shopify sandbox configuration is incomplete")
     args = parser.parse_args()
     config = {**read_env(ROOT / ".env.local"), **os.environ}
+    if args.require_shopify_dev:
+        required = (
+            "SHOPIFY_PILOT_SHOP", "SHOPIFY_STOREFRONT_TOKEN", "SHOPIFY_CART_ENCRYPTION_KEY",
+            "SHOPIFY_WEBHOOK_SECRET", "SHOPIFY_CUSTOMER_CLIENT_ID", "SHOPIFY_CUSTOMER_AUTHORIZE_URL",
+            "SHOPIFY_CUSTOMER_TOKEN_URL", "SHOPIFY_CUSTOMER_GRAPHQL_URL", "SHOPIFY_CUSTOMER_REDIRECT_URL",
+            "SHOPWISE_SANDBOX_BUYER_PASSWORD", "SHOPWISE_SANDBOX_STAFF_PASSWORD",
+        )
+        missing = [name for name in required if not config.get(name)]
+        if not config.get("SHOPIFY_ADMIN_TOKEN") and not all(
+            config.get(name) for name in ("SHOPIFY_ADMIN_CLIENT_ID", "SHOPIFY_ADMIN_CLIENT_SECRET")
+        ):
+            missing.append("SHOPIFY_ADMIN_TOKEN or SHOPIFY_ADMIN_CLIENT_ID + SHOPIFY_ADMIN_CLIENT_SECRET")
+        if missing:
+            parser.exit(2, "Missing Shopify sandbox configuration: " + ", ".join(missing) + "\n")
     checks = (("ShopWise", lambda: local_catalog(args.port, args.query)),
               ("Shopify development store", lambda: shopify_dev(config)),
               ("eBay Sandbox", lambda: ebay_sandbox(config, args.ebay_query or args.query)))

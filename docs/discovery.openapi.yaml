@@ -96,7 +96,11 @@ paths:
                       variantId: {type: string, minLength: 1, maxLength: 220}
       responses:
         '200':
-          description: Status and message events. The message carries text, filters, offers, requestId, status, degradation, routing, tokens, comparison, sources and shipping and tax evidence. An upstream failure emits an error event.
+          description: >
+            Status and message events. Catalog turns carry text, filters, offers, requestId, status, degradation,
+            routing, tokens, comparison, sources, and shipping and tax evidence. Buyer-service turns carry
+            text, orders, returns, and an optional serviceAction of login, bind, or merchant. Private records
+            are scoped to a signed-in buyer with a current shop binding. A lookup failure emits an error event.
           headers:
             X-Request-Id:
               schema: {type: string, format: uuid}

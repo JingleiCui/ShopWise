@@ -61,14 +61,24 @@ class ShopifyOrderInbox {
             String customer=data.path("customer").path("admin_graphql_api_id").asString("");
             if (!customer.matches("gid://shopify/Customer/[0-9]+")) customer=null;
             var snapshot=new LinkedHashMap<String,Object>();
-            for(String key:List.of("name","currency","current_total_price","financial_status","fulfillment_status","cancelled_at"))
+            for(String key:List.of("name","currency","current_total_price","financial_status","fulfillment_status","cancelled_at","created_at"))
                 snapshot.put(key,data.path(key).asString(null));
+            var checkout = MerchantOrderProjection.checkoutReference(data.path("note_attributes"),"name");
+            if (checkout != null) snapshot.put(MerchantCheckout.ATTRIBUTION,checkout);
             var parcels=new ArrayList<Map<String,String>>();
             for(var item:data.path("fulfillments")) {
-                var parcel=new LinkedHashMap<String,String>();
-                for(String key:List.of("status","tracking_company","tracking_number"))
-                    parcel.put(key,item.path(key).asString(null));
-                parcels.add(parcel);
+                var numbers = new LinkedHashSet<String>();
+                numbers.add(item.path("tracking_number").asString(""));
+                for (var number : item.path("tracking_numbers")) numbers.add(number.asString(""));
+                numbers.remove("");
+                if (numbers.isEmpty()) numbers.add(null);
+                for (String number : numbers) {
+                    var parcel = new LinkedHashMap<String, String>();
+                    parcel.put("status", item.path("status").asString(null));
+                    parcel.put("tracking_company", item.path("tracking_company").asString(null));
+                    parcel.put("tracking_number", number);
+                    parcels.add(parcel);
+                }
             }
             snapshot.put("fulfillments",parcels);
             if (data.has("line_items") && data.has("fulfillments"))
@@ -114,7 +124,7 @@ class ShopifyOrderInbox {
     List<JsonNode> orders(java.security.Principal buyer,HttpServletResponse response) {
         response.setHeader("Cache-Control","no-store");
         return db.query("""
-          select (o.snapshot || jsonb_build_object('id',o.order_gid))::text from merchant_orders o join merchant_binding b
+          select ((o.snapshot - 'shopwise_checkout_ref') || jsonb_build_object('id',o.order_gid))::text from merchant_orders o join merchant_binding b
           on b.shop=o.shop and b.customer_gid=o.customer_gid
           where o.shop=? and b.buyer=? order by o.source_updated desc limit 50
           """,(r,i)->json.readTree(r.getString(1)),shop,buyer.getName());

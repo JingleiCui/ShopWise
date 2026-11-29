@@ -34,8 +34,8 @@ class AgentGrants {
     @Scheduled(fixedDelay=120000) void expire() { db.update("delete from agent_grants where expires_at<now()"); }
 
     private boolean permitted(String method,String path) {
-        if ("GET".equals(method)) return path.matches("/api/(products|policies|cart|orders(?:/[A-Za-z0-9-]+)?|quotes/[A-Za-z0-9-]+|v1/discovery(?:/[a-z]+/(?:lookup|details))?)");
-        return "POST".equals(method) && path.matches("/api/(cart/items/[0-9]+/add|quotes|orders/[A-Za-z0-9-]+/returns)");
+        if ("GET".equals(method)) return path.matches("/api/(products|policies|cart|me|returns|orders(?:/[A-Za-z0-9-]+)?|quotes/[A-Za-z0-9-]+|v1/merchant/binding|v1/discovery(?:/[a-z]+/(?:lookup|details))?)");
+        return "POST".equals(method) && path.matches("/api/(cart/items/[0-9]+/add|quotes)");
     }
     OncePerRequestFilter filter() {
         return new OncePerRequestFilter() {

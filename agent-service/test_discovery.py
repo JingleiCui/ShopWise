@@ -1,6 +1,7 @@
 from langgraph.checkpoint.memory import InMemorySaver
 
 import discovery
+from intents import Intent
 import config
 
 
@@ -121,3 +122,25 @@ def test_selected_offer_evidence_is_scoped_and_keeps_discovery_state(monkeypatch
     followup = discovery.turn(graph, "guest", "把预算改成 500")
     assert followup["filters"]["city"] == "杭州"
     assert followup["filters"]["budget"] == 500
+def test_retry_does_not_infer_an_in_stock_requirement(monkeypatch):
+    def choose(message, filters, metrics, *, timeout):
+        metrics["mode"] = "live"
+        return Intent(action="search", inStock=True)
+
+    offer = {"provider": "shopify", "variantId": "fixture-out-of-stock", "available": False}
+    def catalog(path, params):
+        return {"sources": [
+            {"provider": "shopify", "status": "ok", "offers": [offer]},
+            {"provider": "ebay", "status": "timeout", "offers": []},
+        ]}
+
+    monkeypatch.setattr(discovery, "choose", choose)
+    monkeypatch.setattr(discovery, "get", catalog)
+    graph = discovery.graph_for(InMemorySaver())
+    first = discovery.turn(graph, "guest", "找耳机")
+    assert first["offers"] == [offer]
+    retry = discovery.turn(graph, "guest", "再找一次")
+    assert retry["degradation"] == "source_partial"
+    assert retry["offers"] == [offer]
+    filtered = discovery.turn(graph, "guest", "只看现货")
+    assert filtered["offers"] == []

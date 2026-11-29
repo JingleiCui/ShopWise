@@ -21,6 +21,7 @@ interface Line {
   label: string;
   price: number;
   quantity: number;
+  remainingReturnQuantity?: number;
 }
 interface Quote {
   expiresAt?: string;
@@ -44,15 +45,22 @@ interface Return {
   reason: string;
   status: string;
   amount: number;
+  requestKey?: string;
 }
 export interface Message {
   id: string;
   role: string;
   text: string;
   products?: any[];
+  explanations?: { productId: string | number; text: string }[];
   quote?: Quote;
   external?: any;
   mode?: string;
+  supportKind?: string;
+  supportResolvedAt?: string;
+  order?: Order;
+  canRequestReturn?: boolean;
+  returnDraft?: { id: string; order: Order; line: Line; quantity: number; reason: string };
 }
 interface Chat {
   id: string;

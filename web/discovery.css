@@ -220,3 +220,16 @@
 @media (prefers-reduced-motion: reduce) {
   .product-open :deep(img) { transition: none; }
 }
+.assistant-service-card {
+  background: #f5f6fb;
+  border: 1px solid #dce0ea;
+  border-radius: 8px;
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+  padding: 12px;
+}
+.assistant-service-card h3, .assistant-service-card p { margin: 0; }
+.assistant-service-card p { margin-top: 5px; }
+.assistant-auth { display: grid; gap: 8px; }
+.assistant-auth label { display: grid; gap: 4px; }
+.assistant-auth input { width: 100%; border: 1px solid #7e8491; border-radius: 6px; padding: 8px; }

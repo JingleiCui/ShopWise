@@ -30,13 +30,15 @@ Windows x64 在 PowerShell 使用 `./shopwise.cmd`，macOS Intel 与 Apple Silic
 
 工具放在非标准安装路径时，可以在同一文件设置 `JAVA_HOME`、`SHOPWISE_UV`（uv 可执行文件）、`SHOPWISE_UV_PYTHON`（Python 3.12 可执行文件）和 `SHOPWISE_NPM_CLI`（用 Node 执行的 npm-cli.js）。本机绝对路径和数据库密码只保存在 `.env.local`。
 
-## 免费导购演示
+## 免费综合商城演示
 
 Windows 在 PowerShell 执行 `.\shopwise.cmd demo`，macOS 在终端执行 `./shopwise demo`。打开 <http://127.0.0.1:25174/>。使用相同入口执行 `demo-status` 或 `demo-stop`，也可以在启动终端按 Ctrl+C 停止应用。
 
-演示固定使用匿名 Shopify 目录和离线 Agent，采用独立的本地 PostgreSQL、项目名和端口。安装 PostgreSQL 17 原生工具即可自动启动数据库，或者使用 Docker Compose。首次运行会构建缺失的应用依赖。指定数据库方式可加 `--db-mode native` 或 `--db-mode compose`。演示不读取日常开发环境中的 Shopify、eBay 或模型凭据。
+演示首页使用本地样例商品和离线 Agent，采用独立的 PostgreSQL、项目名和端口。登录弹窗提供两个隔离的演示买家和一个店员账号。启动时为买家准备不同的样例订单。安装 PostgreSQL 17 原生工具即可自动启动数据库，或者使用 Docker Compose。首次运行会构建缺失的应用依赖。指定数据库方式可加 `--db-mode native` 或 `--db-mode compose`。
 
-输入“帮我找一盏能寄到杭州、到手不超过 300 元的阅读灯”，再输入“只看有货的”和“比较第 1 和第 2 款”。按页面编号选商品，用“前往商家前核价”刷新链接。目录按中国大陆筛选，杭州具体地址、运费及进口税费在商家页确认。
+在首页输入“查最近订单”，登录买家一后继续问“能退吗”。依据订单状态和规则，助手会展示当前订单及可用动作。发起退货后核对规格、数量和原因，再确认提交。选购可从任意目录分类或自然语言开始。
+
+点击“查询在线商品”进入 `/#/discover`，该入口使用匿名 Shopify 目录。通过商品详情核对最新报价后可前往商家页面。具体地址、运费及进口税费由商家确认。
 
 应用启动后自动刷新 ECB 汇率，并把有效汇率写入 `.local/run/shopwise-demo/ecb-rates.xml`。网络异常时沿用五天内的缓存，包括重启后的缓存。超过有效期或缺少对应币种时，页面标记为预算待核对。[ECB 每日汇率 XML](https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml)
 

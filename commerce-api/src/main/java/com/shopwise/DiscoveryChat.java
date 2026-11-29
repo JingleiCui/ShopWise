@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -16,23 +17,26 @@ import tools.jackson.databind.*;
 @RestController
 @RequestMapping("/api/v1/assistant")
 class DiscoveryChat {
+    static final String PUBLIC_THREAD = DiscoveryChat.class.getName() + ".catalog";
     record OfferRef(String provider, String variantId) {}
-    record Turn(String message, List<OfferRef> references) {}
+    record Turn(String message, List<OfferRef> references, UUID requestId) {}
     private final URI endpoint;
     private final String key;
     private final ObjectMapper json;
     private final ConversationLocks locks;
     private final JdbcTemplate db;
+    private final MerchantAssistant merchant;
     private final java.util.concurrent.Semaphore concurrent=new java.util.concurrent.Semaphore(20);
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(DiscoveryChat.class);
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
     DiscoveryChat(@Value("${AGENT_URL:http://127.0.0.1:18082}") String url,@Value("${SERVICE_KEY:local-shopwise-agent}") String key,
-                  ObjectMapper json,ConversationLocks locks,JdbcTemplate db) {
+                  ObjectMapper json,ConversationLocks locks,JdbcTemplate db,MerchantAssistant merchant) {
         this.endpoint=URI.create(url+"/discovery/turn"); this.key=key; this.json=json; this.locks=locks; this.db=db;
+        this.merchant=merchant;
     }
 
     @PostMapping(value="/turn",produces="text/event-stream")
-    void turn(HttpSession session,@RequestBody Turn input,HttpServletResponse response) throws IOException {
+    void turn(HttpSession session,Authentication buyer,@RequestBody Turn input,HttpServletResponse response) throws IOException {
         if (input.message()==null || input.message().isBlank() || input.message().length()>400)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请输入 1 至 400 字的购物需求");
         var references = input.references() == null ? List.<OfferRef>of() : input.references();
@@ -43,9 +47,13 @@ class DiscoveryChat {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请选择最多 4 个不同的商品规格");
         }
         // Stable across replicas without disclosing the browser session identifier to the Agent.
-        UUID thread=UUID.nameUUIDFromBytes(("discover/"+session.getId()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Object publicThread = session.getAttribute(PUBLIC_THREAD);
+        UUID thread = publicThread instanceof UUID existing ? existing : UUID.nameUUIDFromBytes(
+            ("discover/" + session.getId()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (publicThread == null) session.setAttribute(PUBLIC_THREAD, thread);
+        var service = MerchantAssistant.intent(input.message());
         if (!concurrent.tryAcquire()) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"导购繁忙，请稍后再试");
-        String requestId=UUID.randomUUID().toString();
+        String requestId=(input.requestId()==null ? UUID.randomUUID() : input.requestId()).toString();
         long started=System.nanoTime();
         String outcome="error";
         try {
@@ -59,8 +67,16 @@ class DiscoveryChat {
                 response.setContentType("text/event-stream;charset=UTF-8"); response.setHeader("Cache-Control","no-store");
                 response.setHeader("X-Accel-Buffering","no");
                 var out=response.getWriter();
-                out.print("event: status\ndata: {\"text\":\"正在按中国收货条件查找商品…\"}\n\n"); out.flush();
+                var progress = service == null ? "正在按中国收货条件查找商品…" : "正在查询合作店服务…";
+                out.print("event: status\ndata: "+json.writeValueAsString(Map.of("text", progress))+"\n\n");
+                out.flush();
                 try {
+                    if (service != null) {
+                        var result = merchant.answer(service, input.message(), buyer, session, response);
+                        outcome = "merchant_" + service.name().toLowerCase(Locale.ROOT);
+                        out.print("event: message\ndata: "+json.writeValueAsString(result)+"\n\n");
+                        return;
+                    }
                     var req=HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(9)).header("Content-Type","application/json")
                         .header("X-Service-Key",key).header("X-Request-Id",requestId).POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("threadId",thread,"message",input.message(),"references",references)))).build();
                     var res=http.send(req,HttpResponse.BodyHandlers.ofString());
@@ -73,6 +89,8 @@ class DiscoveryChat {
                     out.print("event: error\ndata: {\"message\":\"查询中断，请重试\"}\n\n");
                 } catch(IOException e) {
                     out.print("event: error\ndata: {\"message\":\"导购服务暂不可用，可使用商品搜索\"}\n\n");
+                } catch(org.springframework.dao.DataAccessException e) {
+                    out.print("event: error\ndata: {\"message\":\"合作店记录暂时无法查询，请稍后重试\"}\n\n");
                 }
             }
         } finally {

@@ -24,6 +24,19 @@ Shopify Global Catalog 已可匿名低频检索，不需要开发店账户。若
 
 HTTPS OAuth 跳转和平台回调仍需预发 HTTPS 入口。联调脚本可执行 `py -3 scripts/sandbox_smoke.py --port 25173`。停止用 `.\shopwise.cmd stop --project sandbox`。
 
+### 同一对话验收
+
+1. 从沙箱首页打开选购助手，先查询一款在线商品，再问“查我的订单”。登录动作在对话内完成并自动重试查询。点“绑定 Shopify 买家账号”完成 OAuth，回到助手查看订单。
+2. 使用同一 Shopify 买家在开发店完成测试付款。待订单同步后询问“查最近订单”。为该订单录入测试承运商和运单后问“这笔订单的物流呢”。核对发货状态、承运商和运单。完整运输轨迹由承运商提供。
+3. 从合作店订单页送交测试退货申请并按正常审核流程处理。回到助手询问“查订单 #1001 的售后进度”，把示例编号替换为实际订单号。核对申请编号、状态，以及可用的已核实退款金额。
+4. 解绑或换一个没有该订单的买家，重复查询。应该提示重新绑定或找不到订单。返回选购后仍能查询公开目录。
+
+本地回归 `SandboxBindingTest` 使用隔离数据库、沙箱配置和签名事件样例来验证登录、本人订单、物流、售后和解绑。真实开发店验收需要开发店账号、已启用的 Customer Account API、HTTPS 回调和测试订单。运行 `py -3 scripts/sandbox_smoke.py --port 25173 --require-shopify-dev` 可在缺少开发店配置时直接失败并列出变量名。
+
+### 真实模型评测
+
+在 `agent-service` 目录运行 `uv run --frozen python evaluate_discovery.py --live --report ../.local/discovery-live.json`。使用已安装的本地 Ollama 模型时，在运行评测的终端设置 `QWEN_TRANSPORT=ollama`、`QWEN_BASE_URL=http://127.0.0.1:11434/v1`、`QWEN_MODEL=qwen3.5:9b`。评测调用实际模型，目录沿用固定样例。离线回退计为真实模型评测未通过。订单和售后由 Java 基于买家会话和店铺绑定查询，测试买家信息不发往模型。
+
 ## eBay Sandbox
 
 1. 登录 [eBay Developers Program](https://developer.ebay.com/)，进入 **Your Account → Application Keys → Sandbox**。如无 keyset，创建 Sandbox keyset；从该环境复制 **App ID (Client ID)** 到 `EBAY_CLIENT_ID`、**Cert ID (Client Secret)** 到 `EBAY_CLIENT_SECRET`。Dev ID 不用于本项目的应用级 OAuth。[官方密钥说明](https://developer.ebay.com/api-docs/static/oauth-credentials.html)

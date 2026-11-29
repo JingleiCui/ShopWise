@@ -33,14 +33,13 @@ OFFERS = [
 ]
 
 
-def evaluate(mode):
+def evaluate(mode, followup=None):
     config.MODE = mode
     failures = []
     tokens = Counter()
     count = tool_passes = critical = 0
-    for (product, keyword), prompt, (case, question) in itertools.product(
-        PRODUCTS.items(), PROMPTS, FOLLOWUPS.items()
-    ):
+    cases = FOLLOWUPS.items() if followup is None else [(followup, FOLLOWUPS[followup])]
+    for (product, keyword), prompt, (case, question) in itertools.product(PRODUCTS.items(), PROMPTS, cases):
         count += 1
         graph = discovery.graph_for(InMemorySaver())
         calls = []
@@ -105,7 +104,7 @@ def evaluate(mode):
             tokens[turn["routing"]] += turn["tokens"]
     success_rate = (count - len(failures)) / count
     tool_accuracy = tool_passes / count
-    return {"dataset": "zh-discovery-fixtures-v1", "mode": mode, "scenarios": count,
+    return {"dataset": "zh-discovery-fixtures-v1", "mode": mode, "followup": followup, "scenarios": count,
             "passed": count - len(failures), "successRate": success_rate, "toolAccuracy": tool_accuracy,
             "criticalFailures": critical, "gatePassed": success_rate >= .90 and tool_accuracy >= .95 and not critical,
             "tokens": dict(tokens), "failures": failures}
@@ -115,10 +114,11 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--live", action="store_true", help="Evaluate the configured model against fake catalog data")
     cli.add_argument("--report", type=Path)
+    cli.add_argument("--followup", choices=FOLLOWUPS, help="Run only the selected regression group")
     args = cli.parse_args()
     if args.live and not config.API_KEY:
         cli.error("--live requires a configured model API key")
-    report = evaluate("live" if args.live else "offline")
+    report = evaluate("live" if args.live else "offline", args.followup)
     output = json.dumps(report, indent=2, ensure_ascii=False)
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)

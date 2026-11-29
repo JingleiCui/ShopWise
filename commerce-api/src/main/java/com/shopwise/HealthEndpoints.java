@@ -1,6 +1,7 @@
 package com.shopwise;
 
 import org.springframework.http.ResponseEntity;
+import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 import java.util.Map;
@@ -8,7 +9,18 @@ import java.util.Map;
 @RestController
 class HealthEndpoints {
     private final JdbcTemplate db;
-    HealthEndpoints(JdbcTemplate db) { this.db=db; }
+    private final Environment environment;
+    HealthEndpoints(JdbcTemplate db, Environment environment) {
+        this.db = db;
+        this.environment = environment;
+    }
+
+    @GetMapping("/api/storefront")
+    Map<String, Boolean> storefront() {
+        boolean demo = !environment.matchesProfiles("prod", "sandbox")
+            && (!environment.matchesProfiles("load-fixture") || environment.getProperty("SHOPWISE_DEMO_ORDERS", Boolean.class, false));
+        return Map.of("demo", demo);
+    }
     @GetMapping("/api/health/live")
     Map<String,String> liveness() { return Map.of("status","UP"); }
 

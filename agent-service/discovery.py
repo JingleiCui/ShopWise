@@ -48,7 +48,8 @@ def route(state):
     metrics=turn_meta.get()
     explicit=offline(msg)
     try:
-        intent=choose(msg,{k:v for k,v in filters.items() if k!="city"},metrics,timeout=2)
+        timeout = 4 if config.MODEL_TRANSPORT == "ollama" else 2
+        intent=choose(msg,{k:v for k,v in filters.items() if k!="city"},metrics,timeout=timeout)
     except Exception as error:
         metrics.update(mode="offline",degradation="model_timeout" if "timeout" in type(error).__name__.lower() else "model_unavailable")
         intent=explicit
@@ -62,7 +63,7 @@ def route(state):
                 "note": "已切换商品。请提供商品的英文名或型号，也可直接用页面搜索。"}
     for key in ("budget","spec","use","inStock","category"):
         val=getattr(explicit,key)
-        if val is None:
+        if val is None and key != "inStock":
             val=getattr(intent,key)
         if key=="spec" and val not in SPECS or key=="use" and val not in USES:
             continue

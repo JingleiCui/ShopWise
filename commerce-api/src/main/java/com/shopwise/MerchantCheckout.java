@@ -21,6 +21,7 @@ import tools.jackson.databind.*;
 @RestController
 @RequestMapping("/api/v1/merchant")
 class MerchantCheckout {
+    static final String ATTRIBUTION = "shopwise_checkout_ref";
     record Item(String variantId,int quantity) {}
     record Preview(UUID requestId,List<Item> items) {}
     private static final String FIELDS="""
@@ -76,8 +77,6 @@ class MerchantCheckout {
                 || item.quantity()<1 || item.quantity()>20 || lines.putIfAbsent(item.variantId(),item.quantity())!=null)
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"购物车规格或数量无效");
         }
-        var variables=Map.of("input",Map.of("buyerIdentity",Map.of("countryCode","CN"),"lines",
-            lines.entrySet().stream().map(e->Map.of("merchandiseId",e.getKey(),"quantity",e.getValue())).toList()));
         var saved=saved(input.requestId(),buyer,String.class,"quote::text");
         if (!saved.isEmpty()) {
             JsonNode quote=json.readTree(saved.get(0));
@@ -96,6 +95,16 @@ class MerchantCheckout {
             throw new ResponseStatusException(HttpStatus.CONFLICT,"报价仍在处理或结果待核实，请勿重复提交");
         }
         try {
+            UUID reference = UUID.randomUUID();
+            int registered = db.update("""
+                insert into merchant_checkout_attribution(checkout_id,shop,customer_gid,reference)
+                select ?,shop,customer_gid,? from merchant_binding where shop=? and buyer=?
+                on conflict(checkout_id) do nothing
+                """,input.requestId(),reference,shop,buyer);
+            if (registered != 1) throw new ResponseStatusException(HttpStatus.CONFLICT,"结账请求已存在或绑定已变更");
+            var variables=Map.of("input",Map.of("buyerIdentity",Map.of("countryCode","CN"),
+                "attributes",List.of(Map.of("key",ATTRIBUTION,"value",reference.toString())),
+                "lines",lines.entrySet().stream().map(e->Map.of("merchandiseId",e.getKey(),"quantity",e.getValue())).toList()));
             var result=call("mutation($input:CartInput!){cartCreate(input:$input){cart{"+FIELDS+"} userErrors{code}}}",variables).path("cartCreate");
             if (!result.path("userErrors").isEmpty()) {
                 mark(input.requestId(),buyer,"REJECTED");
@@ -112,7 +121,12 @@ class MerchantCheckout {
             if (winner.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT,"报价已失效，请重新核价");
             JsonNode existing=json.readTree(winner.get(0));
             if (!json.valueToTree(lines).equals(existing.path("requested"))) throw new ResponseStatusException(HttpStatus.CONFLICT,"此请求已用于其他商品");
-            mark(input.requestId(),buyer,"READY");
+            db.update("""
+                with ready as (
+                  update merchant_checkout_request set status='READY' where shop=? and buyer=? and id=? returning id
+                )
+                update merchant_checkout_attribution set eligible=true where checkout_id in (select id from ready)
+                """,shop,buyer,input.requestId());
             return existing;
         } catch(IOException | InterruptedException | RuntimeException failure) {
             db.update("update merchant_checkout_request set status='UNKNOWN' where shop=? and buyer=? and id=? and status='PENDING'",
@@ -155,6 +169,11 @@ class MerchantCheckout {
         URI url=URI.create(cart.required("checkoutUrl").asString());
         if (!"https".equals(url.getScheme()) || url.getHost()==null || url.getUserInfo()!=null)
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"商家结账链接无效");
+        db.update("""
+            update merchant_checkout_attribution a set handed_off_at=coalesce(handed_off_at, now())
+            from merchant_binding b where a.checkout_id=? and a.shop=? and a.eligible
+              and b.shop=a.shop and b.customer_gid=a.customer_gid and b.buyer=?
+            """,id,shop,buyer);
         return Map.of("checkoutUrl",url.toString());
     }
 
@@ -212,5 +231,6 @@ class MerchantCheckout {
         db.update("update merchant_checkout_request set status='UNKNOWN' where status='PENDING' and created_at<now()-interval '30 seconds'");
         db.update("delete from merchant_checkout where expires_at<now()-interval '1 day'");
         db.update("delete from merchant_checkout_request where created_at<now()-interval '7 days'");
+        db.update("delete from merchant_checkout_attribution where created_at<now()-interval '35 days'");
     }
 }

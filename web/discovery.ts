@@ -35,6 +35,12 @@ export interface AssistantResult {
   offers: Offer[];
   filters: { city?: string; budget?: number };
   degradation?: string | null;
+  serviceAction?: "login" | "bind" | "merchant" | null;
+  orders?: { number: string; payment: string; fulfillment: string;
+    parcels: { carrier: string; trackingNumber: string }[] }[];
+  returns?: { id: string; orderNumber: string; status: string; quantity: number; updatedAt: string;
+    refundAmount: string; refundCurrency: string }[];
+  supportDraft?: { orderId: string; number: string; fulfillment: string } | null;
 }
 const sourceNames: Record<string, string> = { shopify: "Shopify", ebay: "eBay" };
 const failures: Record<string, string> = { busy: "繁忙", timeout: "查询超时", unavailable: "暂时无法连接" };
@@ -78,13 +84,13 @@ export async function verifyOffer(offer: Offer) {
 }
 
 export async function askAssistant(
-  message: string, references: OfferReference[], onStatus: (text: string) => void,
+  message: string, references: OfferReference[], onStatus: (text: string) => void, requestId: string,
 ): Promise<AssistantResult> {
   const csrf = await api("/csrf");
   const res = await fetch("/api/v1/assistant/turn", {
     method: "POST",
     headers: { "Content-Type": "application/json", [csrf.header]: csrf.token },
-    body: JSON.stringify(references.length ? { message, references } : { message }),
+    body: JSON.stringify(references.length ? { message, references, requestId } : { message, requestId }),
   });
   if (!res.ok || !res.body) throw Error((await res.json().catch(() => null))?.message || "导购暂时无法响应");
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();

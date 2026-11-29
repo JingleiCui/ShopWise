@@ -52,7 +52,7 @@ class SecurityConfig {
                 auth.requestMatchers(HttpMethod.POST,"/api/v1/assistant/turn","/webhooks/shopify").permitAll();
                 auth.requestMatchers("/api/v1/merchant/staff/**").hasRole("STAFF");
                 auth.requestMatchers("/api/v1/merchant/**").hasRole("BUYER");
-                auth.requestMatchers(HttpMethod.GET,"/api/csrf","/api/v1/discovery","/api/v1/discovery/**").permitAll();
+                auth.requestMatchers(HttpMethod.GET,"/api/csrf","/api/storefront","/api/v1/discovery","/api/v1/discovery/**").permitAll();
                 if (env.matchesProfiles("prod", "sandbox")) {
                   auth.requestMatchers("/api/products/**","/api/chat/**","/api/policies","/api/cart/**","/api/quotes/**","/api/orders/**","/api/returns/**","/api/staff/**").denyAll();
                 }
@@ -120,7 +120,12 @@ class SessionController {
     } catch (org.springframework.security.core.AuthenticationException e) {
       throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "用户名或密码错误");
     }
+    Object publicThread = null;
+    var previous = SecurityContextHolder.getContext().getAuthentication();
     if (req.getSession(false) != null) {
+      if (previous == null || previous instanceof org.springframework.security.authentication.AnonymousAuthenticationToken) {
+        publicThread = req.getSession(false).getAttribute(DiscoveryChat.PUBLIC_THREAD);
+      }
       grants.logout(req.getSession(false).getId());
       req.getSession(false).invalidate();
     }
@@ -128,6 +133,7 @@ class SessionController {
     context.setAuthentication(user);
     SecurityContextHolder.setContext(context);
     new HttpSessionSecurityContextRepository().saveContext(context, req, res);
+    if (publicThread != null) req.getSession().setAttribute(DiscoveryChat.PUBLIC_THREAD, publicThread);
     return me(user);
   }
 

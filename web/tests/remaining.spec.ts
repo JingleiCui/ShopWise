@@ -11,7 +11,7 @@ test("verified cross-platform offers appear together",async({page})=>{
     sources:["shopify","ebay"].map(provider=>({provider,status:"ok",offers:[make(provider)]})),
     matches:[{evidence:"GTIN",offers:["shopify/shopify-black","ebay/ebay-black"]}],
   }}));
-  await page.goto(base);
+  await page.goto(base + "/#/discover");
   await page.getByLabel("商品关键词").fill("desk light");
   await page.getByRole("button",{name:"搜索",exact:true}).click();
   await expect(page.getByRole("heading",{name:"跨平台同款"})).toBeVisible();

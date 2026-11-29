@@ -52,6 +52,7 @@ jobs:
         run: |
           uv run --frozen pytest -q
           uv run --frozen python evaluate.py
+          uv run --frozen python evaluate_storefront.py --report ../.local/storefront-evaluation.json
           uv run --frozen python evaluate_discovery.py --report ../.local/discovery-evaluation.json
       - name: Validate OpenAPI
         run: uvx --from openapi-spec-validator==0.7.2 openapi-spec-validator docs/discovery.openapi.yaml
@@ -63,7 +64,7 @@ jobs:
       - name: Run browser tests and load gate against two deterministic catalog providers
         shell: bash
         run: |
-          SPRING_PROFILES_ACTIVE=load-fixture SHOPWISE_LOAD_BOTH=true python scripts/dev.py start --project ci-release &
+          SPRING_PROFILES_ACTIVE=load-fixture SHOPWISE_LOAD_BOTH=true SHOPWISE_DEMO_ORDERS=true python scripts/dev.py start --project ci-release &
           supervisor=$!
           trap 'python scripts/dev.py stop --project ci-release || true; wait "$supervisor" || true' EXIT
           ready=0
@@ -75,7 +76,7 @@ jobs:
             sleep 1
           done
           test "$ready" = 1
-          (cd web && npx playwright test --workers=1)
+          (cd web && SHOPWISE_DEMO_E2E=1 SHOPWISE_DEMO_WEB_URL="$SHOPWISE_WEB_URL" npx playwright test --workers=1)
           python scripts/load_discovery.py --both --report .local/discovery-load.json
       - name: Build Java and Agent production images
         run: |
@@ -111,6 +112,7 @@ jobs:
           include-hidden-files: true
           path: |
             .local/discovery-evaluation.json
+            .local/storefront-evaluation.json
             .local/discovery-load.json
             .local/run/ci-release/*.log
             commerce-api/target/surefire-reports/*.xml

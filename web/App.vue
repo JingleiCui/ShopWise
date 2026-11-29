@@ -54,7 +54,9 @@ const cats = ["全部", "数码", "服饰", "家居"],
   budget = ref(""),
   stock = ref(false),
   filters = ref(false),
-  sort = ref("featured");
+  sort = ref("featured"),
+  visibleCount = ref(12);
+watch([cat, q, budget, stock, sort], () => { visibleCount.value = 12; });
 const featuredImages = ["47", "101", "173", "14", "78", "88", "45", "100"].map(
   (id) => "/media/products/" + id + ".webp",
 );
@@ -116,7 +118,7 @@ const panelTitles: Record<string, string> = {
   cart: "购物袋",
   compare: "商品对比",
   orders: "我的订单",
-  chat: "选购助手",
+  chat: "我的对话",
   staff: "店铺工作台",
 };
 const loginName = ref("buyer"),
@@ -132,6 +134,8 @@ const loginName = ref("buyer"),
   returnQty = ref(1),
   returnKey = ref(""),
   chatInput = ref(""),
+  homeInput = ref(""),
+  nextMessage = ref(""),
   chatStatus = ref(""),
   chatBody = ref<HTMLElement>(),
   dialog = ref<HTMLElement>(),
@@ -140,6 +144,56 @@ const contact = computed(
   () => inbox.value.find((c) => c.id === selectedChat.value) || inbox.value[0],
 );
 let pendingTurn: { text: string; id: string } | null = null;
+const latestOrder = computed(() => orders.value[0]);
+const latestAnswer = computed(() => chat.value?.messages.slice().reverse().find((m) => m.role === "assistant"));
+const returnDraft = computed(() => latestAnswer.value?.returnDraft);
+const orderContext = computed(() => returnDraft.value?.order ?? latestAnswer.value?.order);
+const dismissedDraft = ref("");
+const draftQuantity = ref(1);
+const draftReason = ref("");
+const activeDraft = computed(() => {
+  const draft = returnDraft.value;
+  return draft && dismissedDraft.value !== draft.id ? draft : undefined;
+});
+const returnReceipt = computed(() => returns.value.find((item) => item.requestKey === activeDraft.value?.id));
+watch(returnDraft, (draft, previousDraft) => {
+  if (draft?.id === previousDraft?.id) return;
+  draftQuantity.value = draft?.quantity ?? 1;
+  draftReason.value = draft?.reason ?? "";
+});
+
+async function submitReturnDraft() {
+  const draft = activeDraft.value;
+  if (!draft || !draftReason.value.trim()) return;
+  await run(async () => {
+    await api("/orders/" + encodeURIComponent(draft.order.id) + "/returns", "POST", {
+      skuId: draft.line.skuId,
+      quantity: draftQuantity.value,
+      reason: draftReason.value.trim(),
+      requestKey: draft.id,
+    });
+    await refresh();
+  });
+}
+
+function startConversation(text = homeInput.value) {
+  if (busy.value) return;
+  const message = text.trim();
+  if (staff.value) {
+    open("staff");
+    return;
+  }
+  if (!user.value) {
+    nextMessage.value = message;
+    gate("chat");
+    return;
+  }
+  open("chat");
+  if (message) {
+    homeInput.value = "";
+    void send(message);
+  }
+}
 let timer: ReturnType<typeof setTimeout>,
   poll: ReturnType<typeof setInterval>,
   previous: HTMLElement | null = null;
@@ -170,6 +224,7 @@ function close() {
   if (busy.value) return;
   panel.value = "";
   afterLogin.value = "";
+  nextMessage.value = "";
   previous?.focus();
 }
 function gate(p: string) {
@@ -221,12 +276,19 @@ async function login() {
     await refresh();
     tell("已登录 " + u.username);
   });
+  if (panel.value === "chat" && nextMessage.value) {
+    const message = nextMessage.value;
+    nextMessage.value = "";
+    startConversation(message);
+  }
 }
 async function logout() {
   await run(async () => {
     await api("/logout", "POST");
     reset();
     pendingTurn = null;
+    nextMessage.value = "";
+    dismissedDraft.value = "";
     panel.value = "login";
     chatInput.value = "";
     selectedChat.value = "";
@@ -319,6 +381,12 @@ async function send(msg: string) {
   });
   chatStatus.value = "";
 }
+function markResolved(id: string) {
+  void run(async () => {
+    await api("/chat/messages/" + id + "/resolved", "POST");
+    await refresh();
+  });
+}
 function chatProduct(obj: any) {
   return products.value.find(
     (p) => String(p.id) === String(obj?.productId ?? obj?.id ?? obj),
@@ -407,19 +475,20 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <header>
+  <header class="platform-header">
     <div class="wrap nav">
       <a class="brand" href="#" aria-label="ShopWise 首页"
         ><span class="mark"><ShoppingBag :size="24" /></span>ShopWise<span
           class="brandcn"
-          >生活选物</span
+          >演示商城</span
         ></a
       >
       <nav>
-        <button @click="pick('全部')">商品目录</button
+        <button @click="pick('全部')">逛商城</button
         ><button @click="gate(staff ? 'staff' : 'orders')">
           {{ staff ? "店铺工作台" : "我的订单" }}
         </button>
+        <button @click="startConversation('')">客户服务</button>
       </nav>
       <div class="tools">
         <button class="account" @click="open(user ? 'account' : 'login')">
@@ -436,25 +505,30 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </header>
-  <main class="wrap">
-    <section class="hero">
-      <div class="heroCopy">
-        <div class="heroIcon"><LampDesk :size="22" />生活选物集</div>
-        <h1>把好设计，<br />带进日常。</h1>
-        <p>
-          从桌边的一盏灯，到每天随身的好物。<br />探索数码、服饰与家居，找到适合你的那一件。
-        </p>
-        <button class="dark" @click="pick('全部')">
-          浏览商品 <ArrowRight :size="17" />
-        </button>
-      </div>
-      <div class="heroPhoto">
-        <img src="/media/feature.webp" alt="日常家居选物场景" />
+  <main>
+    <section class="platform-hero" aria-labelledby="home-title">
+      <div class="wrap platform-hero-inner">
+        <div class="platform-copy">
+          <p class="mode-label">演示商城</p>
+          <h1 id="home-title">今天想买什么，<br />或办点什么？</h1>
+          <form class="platform-input" @submit.prevent="startConversation()">
+            <Search :size="22" aria-hidden="true" />
+            <input v-model="homeInput" aria-label="购物与服务需求"
+              placeholder="搜商品、查订单，或描述你遇到的问题" maxlength="2400" required />
+            <button type="submit" aria-label="发送需求" :disabled="!homeInput.trim()"><ArrowRight :size="22" /></button>
+          </form>
+          <div class="platform-shortcuts">
+            <button @click="startConversation('')"><ShoppingBag :size="17" /> 帮我挑商品</button>
+            <button @click="startConversation('查最近订单')"><ShoppingBasket :size="17" /> 查最近订单</button>
+            <button @click="startConversation('退换货有什么规则？')"><MessageCircle :size="17" /> 问退换货</button>
+          </div>
+        </div>
       </div>
     </section>
-    <section id="catalog">
+    <div class="wrap platform-content">
+    <section id="catalog" aria-labelledby="catalog-title">
       <div class="sectionTitle">
-        <h2>精选商品</h2>
+        <h2 id="catalog-title">逛商城</h2>
         <span>{{ allProducts.length }} 件商品</span>
       </div>
       <div class="toolbar">
@@ -515,13 +589,13 @@ onBeforeUnmount(() => {
         </button>
       </p>
       <div class="grid">
-        <article v-for="p in allProducts" :key="p.id">
+        <article v-for="(p, index) in allProducts.slice(0, visibleCount)" :key="p.id">
           <div class="picture">
             <button class="photoBtn" @click="showProduct(p)">
               <img
                 :src="p.image || fallback(p)"
                 :alt="p.title"
-                loading="lazy"
+                :loading="index < 4 ? 'eager' : 'lazy'"
                 @error="
                   ($event.target as HTMLImageElement).onerror = null;
                   ($event.target as HTMLImageElement).src = fallback(p);
@@ -550,21 +624,38 @@ onBeforeUnmount(() => {
           </div>
         </article>
       </div>
+      <button v-if="allProducts.length > visibleCount" class="outline more-products" @click="visibleCount += 12">
+        显示更多商品
+      </button>
     </section>
+    <aside class="platform-services" aria-labelledby="service-title">
+      <h2 id="service-title">我的服务</h2>
+      <button class="service-primary" @click="gate(staff ? 'staff' : 'orders')">
+        <ShoppingBasket :size="22" aria-hidden="true" />
+        <span><b>{{ !staff && latestOrder ? states[latestOrder.status] || latestOrder.status : "订单与物流" }}</b>
+        <small>查看订单进度</small></span>
+        <ArrowRight :size="17" />
+      </button>
+      <button @click="startConversation('查售后进度')">售后进度 <ArrowRight :size="16" /></button>
+      <button @click="open(user ? 'account' : 'login')">账户信息 <ArrowRight :size="16" /></button>
+      <a href="#/discover">在线商品与订单助手 <ArrowUpRight :size="16" /></a>
+      <a href="#/merchant">合作店订单 <ArrowUpRight :size="16" /></a>
+    </aside>
+    </div>
   </main>
-  <footer class="wrap"><b>ShopWise</b> 生活选物</footer>
+  <footer class="wrap"><b>ShopWise</b> 演示商城 · 商品价格与订单仅用于体验</footer>
   <div class="float">
     <button v-if="compare.length" @click="open('compare')">
       <GitCompareArrows :size="17" /> 对比 {{ compare.length }}</button
-    ><button class="assistantBtn" @click="gate(staff ? 'staff' : 'chat')">
-      <MessageCircle :size="18" />选购助手
+    ><button class="assistantBtn" @click="startConversation('')">
+      <MessageCircle :size="18" />商城助手
     </button>
   </div>
   <Transition
     ><div v-if="panel" class="overlay" @click.self="close">
       <section
         class="drawer"
-        :class="{ wide: panel === 'staff' || panel === 'compare' }"
+        :class="{ wide: panel === 'staff' || panel === 'compare', 'service-workspace': panel === 'chat' }"
         ref="dialog"
         role="dialog"
         aria-modal="true"
@@ -981,10 +1072,11 @@ onBeforeUnmount(() => {
             </form></template
           >
         </div>
-        <template v-if="panel === 'chat'"
-          ><div class="conversation" ref="chatBody">
+        <div v-if="panel === 'chat'" class="workspace-grid" :class="{ 'with-order': orderContext }">
+          <div class="workspace-thread">
+          <div class="conversation" ref="chatBody" role="log" aria-label="对话记录">
             <p v-if="!chat?.messages.length">
-              想找什么商品？告诉我用途和预算，我帮你挑选。
+              可以直接说想买什么，也可以查订单、问账户或办理售后。
             </p>
             <div
               v-for="m in chat?.messages"
@@ -996,7 +1088,7 @@ onBeforeUnmount(() => {
                   ? "我"
                   : m.role === "staff"
                     ? "人工客服"
-                    : "选购助手"
+                    : "商城助手"
               }}</small
               >{{ m.text
               }}<template v-for="p in m.products"
@@ -1005,7 +1097,11 @@ onBeforeUnmount(() => {
                   class="chatCard"
                   @click="showProduct(chatProduct(p)!)"
                 >
-                  {{ chatProduct(p)!.title }}
+                  <span>{{ chatProduct(p)!.title }}
+                    <small v-if="m.explanations?.find((item) => String(item.productId) === String(chatProduct(p)!.id))">
+                      {{ m.explanations.find((item) => String(item.productId) === String(chatProduct(p)!.id))?.text }}
+                    </small>
+                  </span>
                   <ArrowUpRight :size="14" /></button></template
               ><button
                 v-if="m.quote?.id"
@@ -1025,6 +1121,9 @@ onBeforeUnmount(() => {
                 >{{ l.title || l.url }} ↗
                 <small>{{ l.source }} {{ l.currency }} {{ l.price }}</small></a
               >
+              <button v-if="m.supportKind && !m.supportResolvedAt" class="link" :disabled="busy"
+                @click="markResolved(m.id)">问题已解决</button>
+              <small v-else-if="m.supportResolvedAt">已记录解决</small>
             </div>
             <small role="status">{{ chatStatus }}</small>
           </div>
@@ -1049,8 +1148,36 @@ onBeforeUnmount(() => {
               >
                 <Send :size="17" />
               </button>
-            </form></div
-        ></template>
+            </form>
+          </div>
+          </div>
+          <aside v-if="orderContext" class="workspace-order" aria-label="当前订单">
+            <h3>{{ activeDraft ? "退货申请草稿" : "当前订单" }}</h3>
+            <p>{{ orderContext.id }} · {{ states[orderContext.status] || orderContext.status }}</p>
+            <ul v-if="!activeDraft">
+              <li v-for="line in orderContext.lines" :key="line.skuId">
+                {{ line.title }} · {{ line.label }} × {{ line.quantity }}
+                <button v-if="latestAnswer?.canRequestReturn && orderContext.lines.length > 1 && line.remainingReturnQuantity !== 0"
+                  class="link" :disabled="busy" @click="send('发起退货 SKU ' + line.skuId)">退这件</button>
+              </li>
+            </ul>
+            <p v-if="orderContext.tracking">运单号 {{ orderContext.tracking }}</p>
+            <template v-if="activeDraft">
+              <p><strong>{{ activeDraft.line.title }} · {{ activeDraft.line.label }}</strong></p>
+              <p v-if="returnReceipt" role="status">已提交 · {{ returnReceipt.id }}</p>
+              <form v-else @submit.prevent="submitReturnDraft">
+                <label>数量<input type="number" v-model.number="draftQuantity" min="1"
+                  :max="activeDraft.line.remainingReturnQuantity ?? activeDraft.line.quantity" required /></label>
+                <label>原因<input v-model="draftReason" maxlength="1000" required /></label>
+                <button type="submit" class="dark" :disabled="busy || !draftReason.trim()">确认提交申请</button>
+                <button type="button" class="link" :disabled="busy" @click="dismissedDraft = activeDraft.id">暂不申请</button>
+              </form>
+            </template>
+            <button v-else-if="latestAnswer?.canRequestReturn && orderContext.lines.length === 1"
+              class="dark" :disabled="busy" @click="send('发起退货')">发起退货</button>
+            <button v-else class="outline" @click="gate('orders')">查看我的订单</button>
+          </aside>
+        </div>
       </section></div
   ></Transition>
   <div v-if="notice" class="toast" role="status">
@@ -1059,3 +1186,4 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped src="./style.css"></style>
+<style scoped src="./platform.css"></style>
