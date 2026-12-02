@@ -19,7 +19,9 @@ class HealthEndpoints {
     Map<String, Boolean> storefront() {
         boolean demo = !environment.matchesProfiles("prod", "sandbox")
             && (!environment.matchesProfiles("load-fixture") || environment.getProperty("SHOPWISE_DEMO_ORDERS", Boolean.class, false));
-        return Map.of("demo", demo);
+        boolean local = !environment.matchesProfiles("prod", "sandbox")
+            && environment.getProperty("SHOPWISE_LOCAL_FIXTURES", Boolean.class, false);
+        return Map.of("demo", demo, "local", local);
     }
     @GetMapping("/api/health/live")
     Map<String,String> liveness() { return Map.of("status","UP"); }

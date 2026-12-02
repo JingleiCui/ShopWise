@@ -9,7 +9,16 @@ import java.util.Map;
 public record Offer(String provider, String productId, String variantId, String title, String variant,
                     String source, String url, String currency, Long amountMinor, String destination,
                     Boolean available, Instant observedAt, String condition, String gtin,
-                    ReferenceRates.Reference referenceCny, String brand, String mpn, Map<String,String> attributes, String imageUrl) {
+                    ReferenceRates.Reference referenceCny, String brand, String mpn, Map<String,String> attributes, String imageUrl,
+                    String shopId, Delivery delivery) {
+    public record Delivery(int shippingMinor, int remoteShippingMinor, int deliveryDays) {}
+    public Offer(String provider, String productId, String variantId, String title, String variant,
+                 String source, String url, String currency, Long amountMinor, String destination,
+                 Boolean available, Instant observedAt, String condition, String gtin,
+                 ReferenceRates.Reference referenceCny, String brand, String mpn, Map<String,String> attributes, String imageUrl) {
+        this(provider, productId, variantId, title, variant, source, url, currency, amountMinor, destination,
+            available, observedAt, condition, gtin, referenceCny, brand, mpn, attributes, imageUrl, null, null);
+    }
     public Offer(String provider, String productId, String variantId, String title, String variant,
                  String source, String url, String currency, Long amountMinor, String destination,
                  Boolean available, Instant observedAt, String condition, String gtin,
@@ -19,7 +28,7 @@ public record Offer(String provider, String productId, String variantId, String 
     }
     Offer withReference(ReferenceRates.Reference reference) {
         return new Offer(provider,productId,variantId,title,variant,source,url,currency,amountMinor,destination,available,
-            observedAt,condition,gtin,reference,brand,mpn,attributes,imageUrl);
+            observedAt,condition,gtin,reference,brand,mpn,attributes,imageUrl,shopId,delivery);
     }
     @com.fasterxml.jackson.annotation.JsonProperty("price")
     public BigDecimal price() {

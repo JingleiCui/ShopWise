@@ -26,11 +26,13 @@ class SecurityConfig {
     if (environment.matchesProfiles("prod", "sandbox")) return new org.springframework.security.provisioning.JdbcUserDetailsManager(data);
     var encoder = new BCryptPasswordEncoder();
     var users = new InMemoryUserDetailsManager();
-    for (String name : new String[] {"buyer", "buyer2", "staff"})
+    var names = environment.getProperty("SHOPWISE_LOCAL_FIXTURES", Boolean.class, false)
+        ? new String[] {"buyer", "buyer2", "staff", "staff2"} : new String[] {"buyer", "buyer2", "staff"};
+    for (String name : names)
       users.createUser(
           User.withUsername(name)
               .password("{bcrypt}" + encoder.encode("ShopWise123!"))
-              .roles(name.equals("staff") ? "STAFF" : "BUYER")
+              .roles(name.startsWith("staff") ? "STAFF" : "BUYER")
               .build());
     return users;
   }
@@ -50,9 +52,14 @@ class SecurityConfig {
         .authorizeHttpRequests(
             auth -> {
                 auth.requestMatchers(HttpMethod.POST,"/api/v1/assistant/turn","/webhooks/shopify").permitAll();
+                auth.requestMatchers("/api/v1/assistant/orders/**").hasRole("BUYER");
                 auth.requestMatchers("/api/v1/merchant/staff/**").hasRole("STAFF");
                 auth.requestMatchers("/api/v1/merchant/**").hasRole("BUYER");
-                auth.requestMatchers(HttpMethod.GET,"/api/csrf","/api/storefront","/api/v1/discovery","/api/v1/discovery/**").permitAll();
+                auth.requestMatchers("/api/v1/local/orders", "/api/v1/local/orders/**").hasRole("BUYER");
+                auth.requestMatchers("/api/v1/local/quotes", "/api/v1/local/quotes/**").hasRole("BUYER");
+                auth.requestMatchers("/api/v1/local/staff/**").hasRole("STAFF");
+                auth.requestMatchers(HttpMethod.GET,"/api/v1/local/shops","/api/v1/local/offers").permitAll();
+                auth.requestMatchers(HttpMethod.GET,"/api/csrf","/api/storefront","/api/v1/discovery","/api/v1/discovery/**","/api/v1/assistant/tasks/*").permitAll();
                 if (env.matchesProfiles("prod", "sandbox")) {
                   auth.requestMatchers("/api/products/**","/api/chat/**","/api/policies","/api/cart/**","/api/quotes/**","/api/orders/**","/api/returns/**","/api/staff/**").denyAll();
                 }
@@ -121,11 +128,8 @@ class SessionController {
       throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "用户名或密码错误");
     }
     Object publicThread = null;
-    var previous = SecurityContextHolder.getContext().getAuthentication();
     if (req.getSession(false) != null) {
-      if (previous == null || previous instanceof org.springframework.security.authentication.AnonymousAuthenticationToken) {
-        publicThread = req.getSession(false).getAttribute(DiscoveryChat.PUBLIC_THREAD);
-      }
+      publicThread = req.getSession(false).getAttribute(DiscoveryChat.PUBLIC_THREAD);
       grants.logout(req.getSession(false).getId());
       req.getSession(false).invalidate();
     }
@@ -148,11 +152,14 @@ class SessionController {
 
   @PostMapping("/logout")
   Map<String, Boolean> logout(HttpServletRequest req) {
+    Object publicThread = null;
     if (req.getSession(false) != null) {
+      publicThread = req.getSession(false).getAttribute(DiscoveryChat.PUBLIC_THREAD);
       grants.logout(req.getSession(false).getId());
       req.getSession(false).invalidate();
     }
     SecurityContextHolder.clearContext();
+    if (publicThread != null) req.getSession().setAttribute(DiscoveryChat.PUBLIC_THREAD, publicThread);
     return Map.of("ok", true);
   }
 

@@ -5,7 +5,9 @@ import { api } from "./store";
 defineProps<{ demo?: boolean }>();
 const DemoStore = defineAsyncComponent(() => import("./App.vue"));
 const Discovery = defineAsyncComponent(() => import("./DiscoveryView.vue"));
+const LocalStore = defineAsyncComponent(() => import("./LocalCommerceView.vue"));
 const available = ref<boolean>();
+const local = ref(false);
 const failed = ref(false);
 
 async function load() {
@@ -13,6 +15,7 @@ async function load() {
   try {
     const settings = await api("/storefront");
     available.value = settings.demo === true;
+    local.value = settings.local === true;
   } catch {
     failed.value = true;
   }
@@ -22,7 +25,8 @@ onMounted(load);
 </script>
 
 <template>
-  <DemoStore v-if="available" />
+  <LocalStore v-if="local && !demo" />
+  <DemoStore v-else-if="available" />
   <Discovery v-else-if="available === false && !demo" />
   <main v-else class="storefront-status">
     <h1>ShopWise</h1>

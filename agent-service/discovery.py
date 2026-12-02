@@ -28,7 +28,7 @@ turn_meta: ContextVar[dict] = ContextVar("turn_meta")
 product_refs: ContextVar[list] = ContextVar("product_refs")
 TERMS = {"阅读灯":"desk lamp","台灯":"desk lamp","背包":"backpack","手机壳":"phone case",
          "充电器":"charger","运动鞋":"sneakers","耳机":"headphones","收纳盒":"storage box",
-         "保温杯":"insulated cup","键盘":"keyboard","鼠标":"mouse","夹克":"jacket","外套":"coat"}
+         "保温杯":"insulated cup","瑜伽垫":"yoga mat","键盘":"keyboard","鼠标":"mouse","夹克":"jacket","外套":"coat"}
 
 PRIVATE = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:\d[\s+-]*){7,}|https?://\S+|(?:详细地址|手机号|身份证|门牌)\s*[:：]?[^，。；,;]+|[\u4e00-\u9fff]{2,}(?:路|街道|巷)\s*\d+\s*号")
 
@@ -47,6 +47,8 @@ def route(state):
     filters={k:v for k,v in state.get("filters",{}).items() if k not in {"keyword","spec","use"} or not PRIVATE.search(str(v))}
     metrics=turn_meta.get()
     explicit=offline(msg)
+    # A product name can contain a specification, which should not repeat in the query.
+    cup_name_only = "保温杯" in msg and "保温" not in msg.replace("保温杯", "")
     try:
         timeout = 4 if config.MODEL_TRANSPORT == "ollama" else 2
         intent=choose(msg,{k:v for k,v in filters.items() if k!="city"},metrics,timeout=timeout)
@@ -65,7 +67,9 @@ def route(state):
         val=getattr(explicit,key)
         if val is None and key != "inStock":
             val=getattr(intent,key)
-        if key=="spec" and val not in SPECS or key=="use" and val not in USES:
+        if key=="spec" and (val not in SPECS or (val == "保温" and cup_name_only)):
+            continue
+        if key=="use" and val not in USES:
             continue
         if val is not None:
             filters[key]=val
@@ -76,6 +80,17 @@ def route(state):
         filters["city"]=city[1]
     if "到手" in msg:
         filters["landed"]=True
+    elif re.search(r"只算商品价|仅商品价|不含运费", msg):
+        filters.pop("landed", None)
+    if days := re.search(r"([1-9][0-9]?)\s*天内", msg):
+        filters["maxDeliveryDays"] = int(days[1])
+        filters.pop("deadlineUnresolved", None)
+    elif "不急" in msg or "不限到货" in msg:
+        filters.pop("maxDeliveryDays", None)
+        filters.pop("deadlineUnresolved", None)
+    elif re.search(r"周[一二三四五六日天]前|\d{1,2}月\d{1,2}日前|明天前", msg):
+        filters.pop("maxDeliveryDays", None)
+        filters["deadlineUnresolved"] = True
     if term and not re.search(r"[@:/]|\d{5,}",term):
         filters["keyword"]=term
     if not filters.get("keyword") and re.fullmatch(r"[a-zA-Z][a-zA-Z -]{1,55}",msg):
@@ -94,6 +109,32 @@ def get(path,params):
                 headers={"X-Request-Id":meta["requestId"]},follow_redirects=False,trust_env=False)
     r.raise_for_status()
     return r.json()
+
+
+def delivery_evidence(offer, filters):
+    if not (filters.get("landed") or filters.get("maxDeliveryDays") or filters.get("deadlineUnresolved")):
+        return offer
+    delivery = offer.get("delivery") or {}
+    city = filters.get("city")
+    fee = None
+    if city in {"杭州", "上海", "北京", "深圳"}:
+        fee = delivery.get("shippingMinor")
+    elif city in {"拉萨", "乌鲁木齐"}:
+        fee = delivery.get("remoteShippingMinor")
+    amount = offer.get("amountMinor")
+    landed = amount + fee if amount is not None and fee is not None else None
+    days = delivery.get("deliveryDays") if fee is not None else None
+    if days is not None and city in {"拉萨", "乌鲁木齐"}:
+        days += 2
+    deadline = filters.get("maxDeliveryDays")
+    if filters.get("landed") and landed is not None and "budget" in filters and landed > filters["budget"] * 100:
+        return None
+    if deadline is not None and days is not None and days > deadline:
+        return None
+    pending = ((filters.get("landed") and landed is None) or
+               (deadline is not None and days is None) or filters.get("deadlineUnresolved"))
+    return {**offer, "deliveryEligibility": "unknown" if pending else "meets",
+            "landedAmountMinor": landed, "estimatedDeliveryDays": days}
 
 def fetch(state):
     if state["action"] == "inspect":
@@ -117,6 +158,7 @@ def fetch(state):
         by_ref = lookup_references(refs)
         if filters.get("inStock"):
             by_ref = {ref: offer for ref, offer in by_ref.items() if offer.get("available") is True}
+        by_ref = {ref: verified for ref, offer in by_ref.items() if (verified := delivery_evidence(offer, filters)) is not None}
         visible=[ref for ref in refs if tuple(ref) in by_ref]
         cards.extend(by_ref[tuple(ref)] for ref in visible)
         if len(cards)<len(refs):
@@ -137,6 +179,8 @@ def fetch(state):
     query=" ".join([safe_keyword]+[descriptors.get(filters[k],filters[k]) for k,allowed in
         (("spec",SPECS),("use",USES)) if filters.get(k) in allowed])
     args={"q":query}
+    if shop_id := turn_meta.get().get("shopId"):
+        args["shopId"] = shop_id
     if "budget" in filters:
         args["budget"]=filters["budget"]
     try:
@@ -146,11 +190,15 @@ def fetch(state):
         return {"refs":[],"note":"商品来源暂不可用，请稍后重试。"}
     turn_meta.get()["sources"]={source["provider"]:source["status"] for source in batch["sources"]}
     for source in batch["sources"]:
-        cards.extend(o for o in source["offers"] if not filters.get("inStock") or o.get("available") is True)
+        cards.extend(verified for offer in source["offers"]
+                     if (not filters.get("inStock") or offer.get("available") is True)
+                     and (verified := delivery_evidence(offer, filters)) is not None)
+    cards.sort(key=lambda offer: offer.get("deliveryEligibility") == "unknown")
     live_matches.get().extend(batch.get("matches", []))
     refs=[[o["provider"],o["variantId"]] for o in cards[:16]]
     failed=[s["provider"] for s in batch["sources"] if s["status"] not in {"ok","empty","disabled"}]
-    note="按中国大陆收货查询。具体地址、运费与进口税费待商家确认。"
+    note=("结果来自当前店铺的本地模拟目录。" if shop_id
+          else "按中国大陆收货查询。具体地址、运费与进口税费待商家确认。")
     available_source=any(s["status"] in {"ok","empty"} for s in batch["sources"])
     if failed and not available_source:
         turn_meta.get()["degradation"]="catalog_unavailable"
@@ -242,8 +290,8 @@ def graph_for(saver):
     builder.add_edge("read_catalog",END)
     return builder.compile(checkpointer=saver)
 
-def turn(graph,thread,message,request_id=None,references=None):
-    meta={"requestId":request_id or uuid4().hex,"deadline":time.monotonic()+8.2,"tokens":0,"mode":"offline"}
+def turn(graph,thread,message,request_id=None,references=None,shop_id=""):
+    meta={"requestId":request_id or uuid4().hex,"deadline":time.monotonic()+8.2,"tokens":0,"mode":"offline","shopId":shop_id}
     meta_token=turn_meta.set(meta)
     cards=[]
     token=live_cards.set(cards)

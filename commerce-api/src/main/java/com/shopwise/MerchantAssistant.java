@@ -37,6 +37,11 @@ class MerchantAssistant {
 
     enum Intent { ORDER, TRACKING, RETURN, ACCOUNT, HANDOFF }
 
+    static String orderNumber(String message) {
+        var matcher = ORDER_NUMBER.matcher(message);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
     static Intent intent(String message) {
         if (HANDOFF.matcher(message).find()) return Intent.HANDOFF;
         if (BEFORE_PURCHASE.matcher(message).find() && !ORDERS.matcher(message).find()) return null;

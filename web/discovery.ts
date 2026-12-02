@@ -2,6 +2,7 @@ import { api } from "./store";
 
 export interface Offer {
   provider: string;
+  shopId?: string | null;
   productId: string;
   variantId: string;
   title: string;
@@ -15,8 +16,11 @@ export interface Offer {
   observedAt: string;
   available: boolean | null;
   attributes?: Record<string, string> | null;
+  deliveryEligibility?: "meets" | "unknown";
+  landedAmountMinor?: number | null;
+  estimatedDeliveryDays?: number | null;
 }
-export type OfferReference = Pick<Offer, "provider" | "variantId">;
+export type OfferReference = Pick<Offer, "provider" | "variantId" | "shopId">;
 interface Source {
   provider: string;
   status: string;
@@ -30,10 +34,19 @@ interface CatalogResult {
   sources: Source[];
   matches?: Match[];
 }
+export type LocalAssistantOrder = { id: string; number: string; shopName: string; status: string; totalMinor: number;
+  lines: { id: string; title: string; variant: string; returnDays: number; returnableQuantity: number }[];
+  packages: { id: string; tracking?: string; quantity: number; status: string }[];
+  refunds: { id: string; quantity: number; amountMinor: number }[];
+  returnCases: { id: string; quantity: number; status: string }[];
+  tickets: { id: string; status: string; reason: string; reply?: string }[] };
+
 export interface AssistantResult {
   text: string;
+  taskId?: string;
+  shopId?: string;
   offers: Offer[];
-  filters: { city?: string; budget?: number };
+  filters: { city?: string; budget?: number; landed?: boolean };
   degradation?: string | null;
   serviceAction?: "login" | "bind" | "merchant" | null;
   orders?: { number: string; payment: string; fulfillment: string;
@@ -41,8 +54,11 @@ export interface AssistantResult {
   returns?: { id: string; orderNumber: string; status: string; quantity: number; updatedAt: string;
     refundAmount: string; refundCurrency: string }[];
   supportDraft?: { orderId: string; number: string; fulfillment: string } | null;
+  localOrders?: { id: string; number: string; shopName: string }[];
+  localOrder?: LocalAssistantOrder;
+  localAction?: { taskId: string; preferred: string };
 }
-const sourceNames: Record<string, string> = { shopify: "Shopify", ebay: "eBay" };
+const sourceNames: Record<string, string> = { shopify: "Shopify", ebay: "eBay", local: "本地模拟目录" };
 const failures: Record<string, string> = { busy: "繁忙", timeout: "查询超时", unavailable: "暂时无法连接" };
 
 export const keyOf = (o: Offer) => o.provider + "/" + o.variantId;
@@ -58,9 +74,10 @@ export function referenceText(o: Offer) {
   return "约 ¥" + o.referenceCny.amount.toFixed(2) + " · ECB " + o.referenceCny.date;
 }
 
-export async function searchCatalog(query: string, budget: string) {
+export async function searchCatalog(query: string, budget: string, shopId = "") {
   const params = new URLSearchParams({ q: query.trim() });
   if (budget) params.set("budget", budget);
+  if (shopId) params.set("shopId", shopId);
   const result: CatalogResult = await api("/v1/discovery?" + params);
   const offers = new Map<string, Offer>();
   for (const source of result.sources) {
@@ -84,13 +101,13 @@ export async function verifyOffer(offer: Offer) {
 }
 
 export async function askAssistant(
-  message: string, references: OfferReference[], onStatus: (text: string) => void, requestId: string,
+  message: string, references: OfferReference[], onStatus: (text: string) => void, requestId: string, taskId?: string, shopId?: string,
 ): Promise<AssistantResult> {
   const csrf = await api("/csrf");
   const res = await fetch("/api/v1/assistant/turn", {
     method: "POST",
     headers: { "Content-Type": "application/json", [csrf.header]: csrf.token },
-    body: JSON.stringify(references.length ? { message, references, requestId } : { message, requestId }),
+    body: JSON.stringify({ message, references, requestId, taskId, shopId }),
   });
   if (!res.ok || !res.body) throw Error((await res.json().catch(() => null))?.message || "导购暂时无法响应");
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();

@@ -9,8 +9,9 @@ HOST = os.getenv("AGENT_HOST", "127.0.0.1")
 PORT = int(os.getenv("AGENT_PORT", "18082"))
 API_KEY = os.getenv("DASHSCOPE_API_KEY") or os.getenv("QWEN_API_KEY")
 MODEL = os.getenv("QWEN_MODEL", "qwen-plus")
-MODEL_URL = os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
 MODEL_TRANSPORT = os.getenv("QWEN_TRANSPORT", "openai")
+MODEL_URL = os.getenv("QWEN_BASE_URL", "http://127.0.0.1:11434/v1" if MODEL_TRANSPORT == "ollama"
+                    else "https://dashscope.aliyuncs.com/compatible-mode/v1")
 if MODEL_TRANSPORT == "ollama":
     API_KEY = API_KEY or "ollama-local"
 MODE = os.getenv("AGENT_MODE", "auto")

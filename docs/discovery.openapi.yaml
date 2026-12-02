@@ -17,6 +17,7 @@ paths:
       parameters:
         - {in: query, name: q, required: true, schema: {type: string, minLength: 1, maxLength: 120}}
         - {in: query, name: budget, schema: {type: number, minimum: 0}}
+        - {in: query, name: shopId, schema: {type: string}, description: Optional local fixture shop to search}
       responses:
         '200':
           description: China destination candidates grouped by source. Budget applies to known merchandise prices.
@@ -60,7 +61,7 @@ paths:
   /api/v1/discovery/{provider}/{operation}:
     get:
       parameters:
-        - {in: path, name: provider, required: true, schema: {enum: [shopify, ebay]}}
+        - {in: path, name: provider, required: true, schema: {enum: [shopify, ebay, local]}}
         - {in: path, name: operation, required: true, schema: {enum: [lookup, details]}}
         - {in: query, name: id, required: true, schema: {type: string, minLength: 1, maxLength: 220}}
       responses:
@@ -83,6 +84,8 @@ paths:
               required: [message]
               properties:
                 message: {type: string, minLength: 1, maxLength: 400}
+                taskId: {type: string, format: uuid, description: An existing public task owned by this browser session}
+                shopId: {type: string, description: Optional local fixture shop scope}
                 references:
                   type: array
                   maxItems: 4
@@ -92,12 +95,13 @@ paths:
                     type: object
                     required: [provider, variantId]
                     properties:
-                      provider: {enum: [shopify, ebay]}
+                      provider: {enum: [shopify, ebay, local]}
+                      shopId: {type: [string, 'null']}
                       variantId: {type: string, minLength: 1, maxLength: 220}
       responses:
         '200':
           description: >
-            Status and message events. Catalog turns carry text, filters, offers, requestId, status, degradation,
+            Status and message events. Catalog turns carry text, filters, offers, taskId, requestId, status, degradation,
             routing, tokens, comparison, sources, and shipping and tax evidence. Buyer-service turns carry
             text, orders, returns, and an optional serviceAction of login, bind, or merchant. Private records
             are scoped to a signed-in buyer with a current shop binding. A lookup failure emits an error event.
@@ -109,9 +113,107 @@ paths:
               schema: {type: string}
         '400': {description: Missing or invalid shopping request}
         '403': {description: Missing or invalid session-bound CSRF token}
+        '404': {description: The supplied public task is outside this browser session}
         '409': {description: A turn is already active for the session}
         '429': {description: Search allowance exhausted}
         '503': {description: Conversation lock unavailable}
+  /api/v1/assistant/tasks/{id}:
+    get:
+      summary: Restore the most recent public discovery result for the current browser session.
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+        - {in: query, name: shopId, schema: {type: string}, description: Scope originally used when creating the task}
+      responses:
+        '200':
+          description: Public catalog offers and filters. Private service turns are not included.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [taskId, text, offers, filters]
+                properties:
+                  taskId: {type: string, format: uuid}
+                  text: {type: string}
+                  offers: {type: array, items: {$ref: '#/components/schemas/Offer'}}
+                  filters: {type: object}
+        '404': {description: 'Task is absent, expired or outside this browser session'}
+  /api/v1/assistant/orders/{id}/{action}:
+    post:
+      summary: Confirm a return or human support request from a local shop conversation.
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+        - {in: path, name: action, required: true, schema: {enum: [returns, support]}}
+        - {in: header, name: X-CSRF-TOKEN, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [taskId, requestId, reason]
+              properties:
+                taskId: {type: string, format: uuid}
+                requestId: {type: string, format: uuid}
+                lineId: {type: [string, 'null'], description: Required for a return and optional for human support}
+                quantity: {type: integer, description: Positive for a return}
+                reason: {type: string, minLength: 1, maxLength: 800}
+      responses:
+        '200':
+          description: The submitted or replayed receipt and refreshed order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status, order]
+                properties:
+                  id: {type: string, format: uuid}
+                  status: {type: string}
+                  order: {type: object}
+        '400': {description: Invalid action parameters}
+        '401': {description: Buyer login required}
+        '403': {description: CSRF or buyer role required}
+        '404': {description: The task or selected order is unavailable to this buyer and session}
+        '409': {description: Current return eligibility or request id conflicts with the confirmation}
+  /api/v1/local/quotes:
+    post:
+      summary: Review a simulated quote from a transactional fixture shop.
+      parameters:
+        - {in: header, name: X-CSRF-TOKEN, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestId, skuId, quantity, city]
+              properties:
+                requestId: {type: string, format: uuid}
+                skuId: {type: string}
+                quantity: {type: integer, minimum: 1, maximum: 999}
+                city: {enum: [杭州, 上海, 北京, 深圳, 拉萨, 乌鲁木齐]}
+      responses:
+        '200':
+          description: Simulated quote and price breakdown.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LocalQuote'}
+        '400': {description: Invalid input or read-only shop}
+        '401': {description: Buyer login required}
+        '409': {description: Insufficient stock or idempotency key conflict}
+  /api/v1/local/quotes/{id}/confirm:
+    post:
+      summary: Confirm a simulated payment and create or replay an order.
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+        - {in: header, name: X-CSRF-TOKEN, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: The quote linked to its simulated order.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LocalQuote'}
+        '404': {description: No matching quote for this buyer}
+        '409': {description: Quote expired or needs new verification}
   /api/v1/merchant/checkout:
     post:
       description: Bound pilot buyer previews a fresh hosted cart. No checkout URL is exposed yet.
@@ -197,11 +299,26 @@ paths:
         '409': {description: 'Invalid transition, missing proof of successful refund or already-used receipt'}
 components:
   schemas:
+    LocalQuote:
+      type: object
+      required: [id, shopId, skuId, quantity, city, currency, unitMinor, shippingMinor, totalMinor, expiresAt]
+      properties:
+        id: {type: string, format: uuid}
+        shopId: {type: string}
+        skuId: {type: string}
+        quantity: {type: integer}
+        city: {type: string}
+        currency: {type: string}
+        unitMinor: {type: integer}
+        shippingMinor: {type: integer}
+        totalMinor: {type: integer}
+        expiresAt: {type: string, format: date-time}
+        orderId: {type: [string, 'null']}
     Source:
       type: object
       required: [provider, status, offers]
       properties:
-        provider: {enum: [shopify, ebay]}
+        provider: {enum: [shopify, ebay, local]}
         status: {enum: [ok, empty, disabled, busy, timeout, unavailable]}
         offers: {type: array, items: {$ref: '#/components/schemas/Offer'}}
     Offer:
@@ -209,6 +326,13 @@ components:
       required: [provider, productId, variantId, title, source, url, destination, observedAt]
       properties:
         provider: {type: string}
+        shopId: {type: [string, 'null'], description: Stable local fixture shop identifier}
+        delivery:
+          type: [object, 'null']
+          properties:
+            shippingMinor: {type: integer}
+            remoteShippingMinor: {type: integer}
+            deliveryDays: {type: integer}
         productId: {type: string}
         variantId: {type: string}
         title: {type: string}

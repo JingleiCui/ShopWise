@@ -3,6 +3,24 @@ from langgraph.checkpoint.memory import InMemorySaver
 import discovery
 from intents import Intent
 import config
+import pytest
+
+
+@pytest.mark.parametrize(("question", "expected"), [
+    ("帮我找个保温杯", "insulated cup"),
+    ("想买户外的瑜伽垫", "yoga mat"),
+])
+def test_product_name_does_not_create_an_extra_spec(monkeypatch, question, expected):
+    monkeypatch.setattr(config, "MODE", "offline")
+    calls = []
+
+    def catalog(path, params):
+        calls.append(params["q"])
+        return {"sources": [{"provider": "local", "status": "empty", "offers": []}]}
+
+    monkeypatch.setattr(discovery, "get", catalog)
+    discovery.turn(discovery.graph_for(InMemorySaver()), "product-recall", question, shop_id="cedar")
+    assert calls == [expected]
 
 
 def test_china_budget_and_transient_catalog(monkeypatch):
@@ -17,7 +35,8 @@ def test_china_budget_and_transient_catalog(monkeypatch):
     graph = discovery.graph_for(InMemorySaver())
     initial = discovery.turn(graph, "guest", "帮我找一盏能寄到杭州、到手不超过 300 元的阅读灯")
     followup = discovery.turn(graph, "guest", "把预算改成 500")
-    assert initial["offers"] == [card]
+    assert initial["offers"] == [{**card, "deliveryEligibility": "unknown", "landedAmountMinor": None,
+                                  "estimatedDeliveryDays": None}]
     assert initial["filters"]["landed"] is True
     assert followup["filters"]["city"] == "杭州"
     assert calls == [{"q": "desk lamp reading", "budget": 300}, {"q": "desk lamp reading", "budget": 500}]
@@ -144,3 +163,10 @@ def test_retry_does_not_infer_an_in_stock_requirement(monkeypatch):
     assert retry["offers"] == [offer]
     filtered = discovery.turn(graph, "guest", "只看现货")
     assert filtered["offers"] == []
+def test_local_delivery_requires_known_city_and_respects_total_budget():
+    offer = {"amountMinor": 4500, "delivery": {"shippingMinor": 500, "remoteShippingMinor": 2400, "deliveryDays": 2}}
+    limits = {"landed": True, "budget": 50, "maxDeliveryDays": 2}
+    assert discovery.delivery_evidence(offer, limits)["deliveryEligibility"] == "unknown"
+    assert discovery.delivery_evidence(offer, {**limits, "city": "杭州"})["landedAmountMinor"] == 5000
+    assert discovery.delivery_evidence(offer, {**limits, "city": "拉萨"}) is None
+    assert discovery.delivery_evidence(offer, {**limits, "city": "杭州", "maxDeliveryDays": 1}) is None
