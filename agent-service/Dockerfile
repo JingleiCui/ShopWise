@@ -7,7 +7,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev && chmod -R a+rX /app
 
 FROM base AS runtime
-RUN apk upgrade --no-cache krb5-libs
+RUN apk upgrade --no-cache
 COPY --from=build /app/.venv ./.venv
 COPY *.py ./
 ENV AGENT_HOST=0.0.0.0 SHOPWISE_ENV=prod PYTHONUNBUFFERED=1
