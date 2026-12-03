@@ -63,7 +63,7 @@ public class PartnerCatalog {
                 "晴光阅读灯 · " + color, color, merchant.info().name(),
                 "https://" + merchant.domain() + "/products/reading-lamp?variant=" + id,
                 "CNY", price, "CN", true, Instant.now(), "new", gtin, null, null, null,
-                Map.of("color", color, "dimming", dimming), null, merchant.domain(), merchant.returnPolicy());
+                Map.of("color", color, "dimming", dimming), null, merchant.domain(), merchant.returnPolicy(), null, null);
         }
     }
 }

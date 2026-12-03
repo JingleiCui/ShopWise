@@ -2,6 +2,7 @@
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from uuid import uuid4
 from urllib.parse import urlsplit
 from contextvars import ContextVar
@@ -29,7 +30,7 @@ turn_meta: ContextVar[dict] = ContextVar("turn_meta")
 product_refs: ContextVar[list] = ContextVar("product_refs")
 TERMS = {"阅读灯":"desk lamp","台灯":"desk lamp","背包":"backpack","手机壳":"phone case",
          "充电器":"charger","运动鞋":"sneakers","耳机":"headphones","收纳盒":"storage box",
-         "保温杯":"insulated cup","键盘":"keyboard","鼠标":"mouse","夹克":"jacket","外套":"coat"}
+         "保温杯":"insulated cup","瑜伽垫":"yoga mat","键盘":"keyboard","鼠标":"mouse","夹克":"jacket","外套":"coat"}
 
 PRIVATE = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:\d[\s+-]*){7,}|https?://\S+|(?:详细地址|手机号|身份证|门牌)\s*[:：]?[^，。；,;]+|[\u4e00-\u9fff]{2,}(?:路|街道|巷)\s*\d+\s*号")
 
@@ -73,9 +74,6 @@ def route(state):
         val = getattr(explicit, key)
         if val is not None:
             filters[key] = val
-    city=re.search(r"(?:寄到|送到|收货地[为是]?|配送至)\s*([\u4e00-\u9fff]{2,8}?)(?:市|[，,。、\s]|的|$)",msg)
-    if city:
-        filters["city"]=city[1]
     if term and not re.search(r"[@:/]|\d{5,}",term):
         filters["keyword"]=term
     if not filters.get("keyword") and re.fullmatch(r"[a-zA-Z][a-zA-Z -]{1,55}",msg):
@@ -101,6 +99,43 @@ def get(path,params):
     finally:
         meta["catalogMs"].append(round((time.monotonic() - start) * 1000, 2))
 
+
+def delivery_evidence(offer, filters, *, include_unmet=False):
+    if not (filters.get("landed") or filters.get("maxDeliveryDays") or filters.get("deadlineUnresolved")):
+        return offer
+    delivery = offer.get("delivery") or {}
+    city = filters.get("city")
+    fee = None
+    if city in {"杭州", "上海", "北京", "深圳"}:
+        fee = delivery.get("shippingMinor")
+    elif city in {"拉萨", "乌鲁木齐"}:
+        fee = delivery.get("remoteShippingMinor")
+    amount = offer.get("amountMinor")
+    landed = amount + fee if amount is not None and fee is not None else None
+    days = delivery.get("deliveryDays") if fee is not None else None
+    if days is not None and city in {"拉萨", "乌鲁木齐"}:
+        days += 2
+    deadline = filters.get("maxDeliveryDays")
+    budget = filters.get("budget")
+    over_budget = (filters.get("landed") and landed is not None and budget is not None
+                   and landed > Decimal(str(budget)) * 100)
+    past_deadline = deadline is not None and days is not None and days > deadline
+    pending = ((filters.get("landed") and landed is None) or
+               (deadline is not None and days is None) or filters.get("deadlineUnresolved"))
+    if over_budget or past_deadline:
+        if not include_unmet:
+            return None
+        eligibility = "unmet"
+    else:
+        eligibility = "unknown" if pending else "meets"
+    return {**offer, "deliveryEligibility": eligibility,
+            "landedAmountMinor": landed, "estimatedDeliveryDays": days}
+
+
+def in_shop(offer, shop_id):
+    return not shop_id or (offer["provider"] == "local" and offer.get("shopId") == shop_id)
+
+
 def fetch(state):
     if state["action"] == "inspect":
         turn_meta.get()["answer"] = inspect_products(product_refs.get(), user_message.get(), state.get("filters", {}))
@@ -122,7 +157,8 @@ def fetch(state):
         meta=turn_meta.get()
         by_ref = lookup_references(refs)
         visible=[ref for ref in refs if tuple(ref) in by_ref]
-        cards.extend(check_repriced_offer(by_ref[tuple(ref)], filters) for ref in visible)
+        cards.extend(check_repriced_offer(delivery_evidence(by_ref[tuple(ref)], filters, include_unmet=True), filters)
+                     for ref in visible)
         if len(cards)<len(refs):
             meta["degradation"]="source_partial"
         note="已重新核对候选规格与商品报价。运费及进口税费由商家确认。"
@@ -146,6 +182,8 @@ def fetch(state):
     query=" ".join([safe_keyword]+[descriptors.get(filters[k],filters[k]) for k,allowed in
         (("use",USES),) if filters.get(k) in allowed])
     args={"q":query}
+    if shop_id := turn_meta.get().get("shopId"):
+        args["shopId"] = shop_id
     if "budget" in filters:
         args["budget"]=filters["budget"]
     try:
@@ -154,9 +192,13 @@ def fetch(state):
         turn_meta.get()["degradation"]="catalog_unavailable"
         return {"refs":[],"note":"商品来源暂不可用，请稍后重试。"}
     turn_meta.get()["sources"]={source["provider"]:source["status"] for source in batch["sources"]}
-    candidates = [check_repriced_offer(offer, filters) for source in batch["sources"] for offer in source["offers"]]
+    candidates = [
+        check_repriced_offer(delivered, filters)
+        for source in batch["sources"] for offer in source["offers"]
+        if in_shop(offer, shop_id) and (delivered := delivery_evidence(offer, filters)) is not None
+    ]
     cards.extend(sorted((card for card in candidates if card.get("constraintStatus") != "unmet"),
-                        key=lambda card: card.get("constraintStatus") == "unknown"))
+                        key=lambda card: ("unknown" in (card.get("constraintStatus"), card.get("deliveryEligibility")))))
     displayed = {card["provider"] + "/" + card["variantId"] for card in cards}
     for match in batch.get("matches", []):
         members = [ref for ref in match["offers"] if ref in displayed]
@@ -164,14 +206,15 @@ def fetch(state):
             live_matches.get().append({**match, "offers": members})
     refs=[[o["provider"],o["variantId"]] for o in cards[:16]]
     failed=[s["provider"] for s in batch["sources"] if s["status"] not in {"ok","empty","disabled"}]
-    note="按中国大陆收货查询。具体地址、运费与进口税费待商家确认。"
+    note=("结果来自当前店铺的本地模拟目录。" if shop_id
+          else "按中国大陆收货查询。具体地址、运费与进口税费待商家确认。")
     available_source=any(s["status"] in {"ok","empty"} for s in batch["sources"])
     if failed and not available_source:
         turn_meta.get()["degradation"]="catalog_unavailable"
         note="当前商品来源暂不可用，请稍后重试。"
     elif not refs:
         note="暂时没有可展示的候选，可以调整商品类型或预算。"
-    if any(card.get("constraintStatus") == "unknown" for card in cards):
+    if any("unknown" in (card.get("constraintStatus"), card.get("deliveryEligibility")) for card in cards):
         note += " 部分候选条件待商家核实，请查看商品卡。"
     if failed:
         if available_source:
@@ -201,14 +244,16 @@ def lookup_references(refs):
 
     with ThreadPoolExecutor(max_workers=len(requests)) as pool:
         return {(offer["provider"], offer["variantId"]): offer
-                for offers in pool.map(lookup, requests) for offer in offers}
+                for offers in pool.map(lookup, requests) for offer in offers
+                if in_shop(offer, meta["shopId"])}
 
 
 def inspect_products(refs, question, filters):
     meta = turn_meta.get()
     cards = live_cards.get()
     found = lookup_references(refs)
-    cards.extend(check_repriced_offer(found[ref], filters) for ref in refs if ref in found)
+    cards.extend(check_repriced_offer(delivery_evidence(found[ref], filters, include_unmet=True), filters)
+                 for ref in refs if ref in found)
     if not cards:
         meta["degradation"] = "catalog_unavailable"
         return "暂时无法核对所选商品，请稍后重试。"
@@ -267,8 +312,9 @@ def graph_for(saver):
     builder.add_edge("read_catalog",END)
     return builder.compile(checkpointer=saver)
 
-def turn(graph,thread,message,request_id=None,references=None):
-    meta={"requestId":request_id or uuid4().hex,"deadline":time.monotonic()+8.2,"tokens":0,"mode":"offline","modelMs":0,"catalogMs":[]}
+def turn(graph,thread,message,request_id=None,references=None,shop_id=""):
+    meta={"requestId":request_id or uuid4().hex,"deadline":time.monotonic()+8.2,"tokens":0,"mode":"offline",
+          "modelMs":0,"catalogMs":[],"shopId":shop_id}
     meta_token=turn_meta.set(meta)
     cards=[]
     token=live_cards.set(cards)

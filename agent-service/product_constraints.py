@@ -50,15 +50,28 @@ def amount(text):
 
 def update(filters, message):
     text = unicodedata.normalize("NFKC", message)
-    budget = BUDGET.search(text)
+    budget = next((match for match in BUDGET.finditer(text)
+                   if not text[match.end():].lstrip().startswith("天")), None)
     if budget:
         filters["budget"] = min(amount(budget[1] or budget[2]), 1e8)
     if re.search("预算不限|不限预算", text):
         filters.pop("budget", None)
     if re.search("到手|含运费|含税|把运费算|连运费", text):
         filters["landed"] = True
-    if re.search("只算商品价|仅看商品价|不含运费|商品价不超过", text):
+    if re.search("只算商品价|仅看?商品价|不含运费|商品价不超过", text):
         filters.pop("landed", None)
+    city = re.search(r"(?:寄到|送到|收货地[为是]?|配送至)\s*([\u4e00-\u9fff]{2,8}?)(?:市|[，,。、\s]|的|$)", text)
+    if city:
+        filters["city"] = city[1]
+    if days := re.search(r"([1-9][0-9]?)\s*天内", text):
+        filters["maxDeliveryDays"] = int(days[1])
+        filters.pop("deadlineUnresolved", None)
+    elif "不急" in text or "不限到货" in text:
+        filters.pop("maxDeliveryDays", None)
+        filters.pop("deadlineUnresolved", None)
+    elif re.search(r"周[一二三四五六日天]前|\d{1,2}月\d{1,2}日前|明天前", text):
+        filters.pop("maxDeliveryDays", None)
+        filters["deadlineUnresolved"] = True
     if re.search("包括缺货|不限库存", text):
         filters["inStock"] = False
     elif re.search("只看.{0,3}(?:现货|有货|有库存)|必须有货|要现货|有货的", text):
@@ -71,6 +84,8 @@ def update(filters, message):
         decisions = {}
         choices = re.compile("|".join(names))
         for clause in re.split(r"[，。；,;！!？?]|但是|但", text):
+            if field == "Specs":
+                clause = clause.replace("保温杯", "水杯")
             for match in choices.finditer(clause):
                 label = match[0]
                 prefix, suffix = clause[:match.start()], clause[match.end():]
@@ -112,19 +127,29 @@ def verify(offer, filters):
         item_currency = offer.get("currency") == "CNY"
         price = offer.get("price") if item_currency else (offer.get("referenceCny") or {}).get("amount")
         landed = filters.get("landed", False)
-        difference = None if price is None else Decimal(str(price)) - Decimal(str(budget))
+        landed_minor = offer.get("landedAmountMinor") if landed else None
+        known_price = Decimal(landed_minor) / 100 if landed_minor is not None else price
+        difference = None if known_price is None else Decimal(str(known_price)) - Decimal(str(budget))
         if difference is not None and difference > 0:
             checked["budgetCheck"] = {"status": "over", "overBy": float(difference)}
             result = "unmet"
-        elif difference is None or landed:
+        elif difference is None or (landed and landed_minor is None):
             checked["budgetCheck"] = {"status": "unknown"}
             result = "unknown"
         else:
             checked["budgetCheck"] = {"status": "within"}
             result = "met"
         source = "landed_cost" if landed else ("item_price" if item_currency else "reference_cny")
-        evidence("budget", "到手价预算" if landed else "商品价预算", result, source,
-                 None if price is None else f"商品价参考 ¥{price}")
+        value = (f"估算到手价 ¥{known_price:.2f}" if landed_minor is not None else
+                 (None if price is None else f"商品价参考 ¥{price}"))
+        evidence("budget", "到手价预算" if landed else "商品价预算", result, source, value)
+    if (deadline := filters.get("maxDeliveryDays")) is not None:
+        days = offer.get("estimatedDeliveryDays")
+        result = "unknown" if days is None else ("met" if days <= deadline else "unmet")
+        evidence("deliveryDeadline", "到货时限", result, "delivery_estimate",
+                 None if days is None else f"预计 {days} 天")
+    elif filters.get("deadlineUnresolved"):
+        evidence("deliveryDeadline", "到货时限", "unknown", "delivery_estimate")
     if filters.get("inStock") is True:
         available = offer.get("available")
         evidence("stock", "现货", {True:"met", False:"unmet", None:"unknown"}[available], "availability")

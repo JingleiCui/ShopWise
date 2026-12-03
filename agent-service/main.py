@@ -130,7 +130,7 @@ async def expire_discovery(pool,saver):
         await asyncio.sleep(300)
 
 class OfferReference(BaseModel):
-    provider: str = Field(pattern=r"^(shopify|ebay|merchant-[a-z0-9][a-z0-9-]{0,62}\.myshopify\.com)$")
+    provider: str = Field(pattern=r"^(shopify|ebay|local|merchant-[a-z0-9][a-z0-9-]{0,62}\.myshopify\.com)$")
     variantId: str = Field(min_length=1, max_length=220)
 
 
@@ -138,6 +138,7 @@ class SearchTurn(BaseModel):
     threadId: str = Field(min_length=1,max_length=64)
     message: str = Field(min_length=1,max_length=400)
     references: list[OfferReference] = Field(default_factory=list, max_length=4)
+    shopId: str = Field(default="", pattern=r"^[a-z0-9]{0,40}$")
 
 @app.post("/discovery/turn")
 def discovery_turn(turn: SearchTurn, request: Request, x_service_key: str = Header(default=""),
@@ -152,7 +153,7 @@ def discovery_turn(turn: SearchTurn, request: Request, x_service_key: str = Head
         references = [(ref.provider, ref.variantId) for ref in turn.references]
         if len(set(references)) != len(references) or any(not variant.strip() for _, variant in references):
             raise HTTPException(400, "请选择不同的商品规格")
-        response=discovery.turn(request.app.state.discovery,turn.threadId,turn.message,request_id,references)
+        response=discovery.turn(request.app.state.discovery,turn.threadId,turn.message,request_id,references,turn.shopId)
     finally:
         release_discovery_thread(thread)
     LOG.info("discovery requestId=%s model=%s routing=%s outcome=%s degradation=%s modelDegradation=%s tokens=%s timings=%s sources=%s",

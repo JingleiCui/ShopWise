@@ -288,7 +288,7 @@ class MerchantCheckout {
             java.time.Instant.now(), "new", variant.path("barcode").asString(null), null, null, null, com.shopwise.discovery.Offer.normalizedAttributes(attributes),
             com.shopwise.discovery.Offer.imageUrl(variant.path("image").path("url").asString("")),
             merchant.supportEnabled() ? merchant.domain() : null,
-            merchant.supportEnabled() ? merchant.returnPolicy() : null));
+            merchant.supportEnabled() ? merchant.returnPolicy() : null, null, null));
     }
 
     private JsonNode call(MerchantRegistry.Merchant merchant, String query,Map<String,?> variables) throws IOException,InterruptedException {

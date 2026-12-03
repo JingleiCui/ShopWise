@@ -17,7 +17,7 @@ final class ProductMatch {
             if (group.isPresent()) group.get().add(offer);
             else groups.add(new ArrayList<>(List.of(offer)));
         }
-        return groups.stream().filter(g->g.stream().map(Offer::provider).distinct().count()>1)
+        return groups.stream().filter(g->g.stream().map(o->o.shopId()==null?o.provider():o.provider()+"/"+o.shopId()).distinct().count()>1)
             .map(g->new Match(g.stream().allMatch(o->gtin(o.gtin())!=null)?"GTIN":"BRAND_MPN",
                 g.stream().map(o->o.provider()+"/"+o.variantId()).distinct().toList())).toList();
     }

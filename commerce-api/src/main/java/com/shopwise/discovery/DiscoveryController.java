@@ -54,22 +54,28 @@ class DiscoveryController {
     }
 
     @GetMapping
-    Batch search(@RequestParam String q,@RequestParam(required=false) BigDecimal budget,HttpServletResponse response) {
+    Batch search(@RequestParam String q,@RequestParam(required=false) BigDecimal budget,
+                 @RequestParam(defaultValue="") String shopId,HttpServletResponse response) {
         response.setHeader("Cache-Control","no-store");
         String query=q.strip();
         if (query.isEmpty() || query.length()>120 || budget!=null && (budget.signum()<0 || budget.compareTo(BigDecimal.valueOf(1e8))>0))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请核对关键词和预算");
         if (PRIVATE_QUERY.matcher(query).find() && ProductMatch.gtin(query)==null)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请输入商品名称、型号或条码");
+        if (!shopId.isEmpty() && (!shopId.matches("[a-z0-9]{1,40}") || !providers.containsKey("local")))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"无效的本地店铺");
         var tasks=new ArrayList<CompletableFuture<Source>>();
-        for (var p : providers.values()) tasks.add(submit(p,()->{
-            var offers=p.search(query);
+        for (var p : providers.values()) {
+          if (!shopId.isEmpty() && !(p instanceof LocalCatalog)) continue;
+          tasks.add(submit(p,()->{
+            var offers=p instanceof LocalCatalog local ? local.search(query,shopId) : p.search(query);
             return offers.stream().map(o->o.withReference(rates.cny(o))).filter(o -> {
                 if (budget==null) return true;
                 var amount="CNY".equals(o.currency())?o.price():(o.referenceCny()==null?null:o.referenceCny().amount());
                 return amount==null || amount.compareTo(budget)<=0;
             }).toList();
-        }));
+          }));
+        }
         var sources=tasks.stream().map(CompletableFuture::join).toList();
         return new Batch("CN","UNKNOWN","UNKNOWN",sources,ProductMatch.crossPlatform(
             sources.stream().flatMap(s->s.offers().stream()).toList()));

@@ -1,6 +1,5 @@
 package com.shopwise;
 
-import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -43,6 +42,11 @@ class MerchantAssistant {
     }
 
     enum Intent { ORDER, TRACKING, RETURN, APPLY_RETURN, ACCOUNT, HANDOFF }
+
+    static String orderNumber(String message) {
+        var matcher = ORDER_NUMBER.matcher(message);
+        return matcher.find() ? matcher.group(1) : null;
+    }
 
     static Intent intent(String message) {
         if (HANDOFF.matcher(message).find()) return Intent.HANDOFF;

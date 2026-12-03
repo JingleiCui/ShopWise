@@ -2,6 +2,7 @@ import { api } from "./store";
 
 export interface Offer {
   provider: string;
+  shopId?: string | null;
   productId: string;
   variantId: string;
   title: string;
@@ -20,8 +21,11 @@ export interface Offer {
   constraintStatus?: "met" | "unmet" | "unknown";
   constraintChecks?: { key: string; label: string; status: "met" | "unmet" | "unknown"; evidence?: string }[];
   attributes?: Record<string, string> | null;
+  deliveryEligibility?: "meets" | "unknown";
+  landedAmountMinor?: number | null;
+  estimatedDeliveryDays?: number | null;
 }
-export type OfferReference = Pick<Offer, "provider" | "variantId">;
+export type OfferReference = Pick<Offer, "provider" | "variantId" | "shopId">;
 interface Source {
   provider: string;
   status: string;
@@ -37,11 +41,21 @@ interface CatalogResult {
 }
 export type Merchant = { shop: string; name: string; checkout: boolean; binding: boolean };
 export type OrderChoice = { shop?: string; orderId?: string; variantId?: string };
+export type LocalAssistantOrder = { id: string; number: string; shopName: string; status: string; totalMinor: number;
+  lines: { id: string; title: string; variant: string; returnDays: number; returnableQuantity: number }[];
+  packages: { id: string; tracking?: string; quantity: number; status: string }[];
+  refunds: { id: string; quantity: number; amountMinor: number }[];
+  returnCases: { id: string; quantity: number; status: string }[];
+  tickets: { id: string; status: string; reason: string; reply?: string }[] };
+
 export function merchantPath(path: string, shop?: string | null) {
   return shop ? path + (path.includes("?") ? "&" : "?") + new URLSearchParams({ shop }) : path;
 }
+
 export interface AssistantResult {
   text: string;
+  taskId?: string;
+  shopId?: string;
   offers: Offer[];
   filters: { city?: string; budget?: number; inStock?: boolean; landed?: boolean; excludedColors?: string[] };
   degradation?: string | null;
@@ -58,8 +72,11 @@ export interface AssistantResult {
   supportDraft?: { orderId: string; number: string; fulfillment: string; shop?: string; context?: string } | null;
   returnDraft?: { orderId: string; shop: string; number: string; policy: string;
     lines: { id: string; title: string; maxQuantity: number }[] } | null;
+  localOrders?: { id: string; number: string; shopName: string }[];
+  localOrder?: LocalAssistantOrder;
+  localAction?: { taskId: string; preferred: string };
 }
-const sourceNames: Record<string, string> = { shopify: "Shopify", ebay: "eBay" };
+const sourceNames: Record<string, string> = { shopify: "Shopify", ebay: "eBay", local: "本地模拟目录" };
 const failures: Record<string, string> = { busy: "繁忙", timeout: "查询超时", unavailable: "暂时无法连接" };
 
 export const keyOf = (o: Offer) => o.provider + "/" + o.variantId;
@@ -84,9 +101,10 @@ export function referenceText(o: Offer) {
   return "约 ¥" + o.referenceCny.amount.toFixed(2) + " · ECB " + o.referenceCny.date;
 }
 
-export async function searchCatalog(query: string, budget: string) {
+export async function searchCatalog(query: string, budget: string, shopId = "") {
   const params = new URLSearchParams({ q: query.trim() });
   if (budget) params.set("budget", budget);
+  if (shopId) params.set("shopId", shopId);
   const result: CatalogResult = await api("/v1/discovery?" + params);
   const offers = new Map<string, Offer>();
   for (const source of result.sources) {
@@ -111,13 +129,15 @@ export async function verifyOffer(offer: Offer) {
 
 export async function askAssistant(
   message: string, references: OfferReference[], onStatus: (text: string) => void, requestId: string,
-  choice: OrderChoice = {}, resume = false,
+  { choice = {}, resume = false, taskId, shopId }: {
+    choice?: OrderChoice; resume?: boolean; taskId?: string; shopId?: string;
+  } = {},
 ): Promise<AssistantResult> {
   const csrf = await api("/csrf");
   const res = await fetch(resume ? "/api/v1/assistant/resume" : "/api/v1/assistant/turn", {
     method: "POST",
     headers: { "Content-Type": "application/json", [csrf.header]: csrf.token },
-    body: resume ? undefined : JSON.stringify({ message, references, requestId, ...choice }),
+    body: resume ? undefined : JSON.stringify({ message, references, requestId, taskId, shopId, ...choice }),
   });
   if (!res.ok || !res.body) throw Error((await res.json().catch(() => null))?.message || "导购暂时无法响应");
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
