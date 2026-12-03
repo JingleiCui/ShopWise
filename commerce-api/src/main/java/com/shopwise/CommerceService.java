@@ -3,9 +3,14 @@ package com.shopwise;
 import static org.springframework.http.HttpStatus.*;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
+import java.time.DateTimeException;
+import java.time.Instant;
 import java.util.*;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -233,35 +238,96 @@ select o.id,o.buyer,o.status,o.quote_id as "quoteId",o.created_at as "createdAt"
 from orders o join quotes q on q.id=o.quote_id
 """;
 
-  private Map<String, Object> hydrateOrder(Map<String, Object> result) {
-    result.put("lines", db.queryForList(
+  private static final String ORDER_SORT = " order by o.created_at desc, o.id desc";
+
+  private static Map<String, List<Map<String, Object>>> groupByOrder(List<Map<String, Object>> rows) {
+    var grouped = new HashMap<String, List<Map<String, Object>>>();
+    for (var row : rows) {
+      String orderId = (String) row.remove("orderId");
+      grouped.computeIfAbsent(orderId, ignored -> new ArrayList<>()).add(row);
+    }
+    return grouped;
+  }
+
+  private List<Map<String, Object>> hydrateOrders(List<Map<String, Object>> orders) {
+    if (orders.isEmpty()) return orders;
+    var ids = orders.stream().map(order -> order.get("id")).toArray();
+    var lines = groupByOrder(db.queryForList(
         """
-select l.sku_id as "skuId",p.id as "productId",p.image,l.title,l.label,l.price,l.quantity,
+select o.id as "orderId",l.sku_id as "skuId",p.id as "productId",p.image,l.title,l.label,l.price,l.quantity,
        l.quantity - coalesce(r.used, 0) as "remainingReturnQuantity"
-from quote_lines l join skus s on s.id=l.sku_id join products p on p.id=s.product_id
+from orders o join quote_lines l on l.quote_id=o.quote_id
+join skus s on s.id=l.sku_id join products p on p.id=s.product_id
 left join (
-  select sku_id,sum(quantity) as used from returns where order_id=? and status<>'REJECTED' group by sku_id
-) r on r.sku_id=l.sku_id
-where l.quote_id=? order by l.sku_id
-""", result.get("id"), result.get("quoteId")));
-    result.put(
-        "events",
-        db.queryForList(
-            "select status,at from order_events where order_id=? order by id", result.get("id")));
-    return result;
+  select order_id,sku_id,sum(quantity) as used from returns
+  where order_id=any(?) and status<>'REJECTED' group by order_id,sku_id
+) r on r.order_id=o.id and r.sku_id=l.sku_id
+where o.id=any(?) order by o.id,l.sku_id
+""", new SqlArrayValue("text", ids), new SqlArrayValue("text", ids)));
+    var events = groupByOrder(db.queryForList(
+        """
+        select order_id as "orderId",status,at from order_events where order_id=any(?) order by order_id,id
+        """, new SqlArrayValue("text", ids)));
+    for (var order : orders) {
+      String id = (String) order.get("id");
+      order.put("lines", lines.getOrDefault(id, List.of()));
+      order.put("events", events.getOrDefault(id, List.of()));
+    }
+    return orders;
   }
 
   public Map<String, Object> order(String buyer, boolean staff, String id) {
-    return hydrateOrder(
-        one(ORDER_SQL + " where o.id=? and (? or o.buyer=?)", "订单不存在", id, staff, buyer));
+    var row = one(ORDER_SQL + " where o.id=? and (? or o.buyer=?)", "订单不存在", id, staff, buyer);
+    return hydrateOrders(List.of(row)).get(0);
   }
 
   public List<Map<String, Object>> orders(String buyer, boolean staff) {
-    return db
-        .queryForList(ORDER_SQL + " where ? or o.buyer=? order by o.created_at desc", staff, buyer)
-        .stream()
-        .map(this::hydrateOrder)
-        .toList();
+    return hydrateOrders(staff ? db.queryForList(ORDER_SQL + ORDER_SORT)
+        : db.queryForList(ORDER_SQL + " where o.buyer=?" + ORDER_SORT, buyer));
+  }
+
+  public record OrderPage(List<Map<String, Object>> items, String nextCursor) {}
+
+  private record OrderCursor(Instant createdAt, String id) {
+    static OrderCursor parse(String value) {
+      if (value.length() > 512) throw error(BAD_REQUEST, "订单游标无效");
+      try {
+        var fields = new String(Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8).split("\\|", 2);
+        if (fields.length == 2 && !fields[1].isBlank() && fields[1].indexOf(0) == -1) {
+          var createdAt = Instant.parse(fields[0]);
+          if (fields[0].length() <= 30 && createdAt.toString().equals(fields[0])) {
+            return new OrderCursor(createdAt, fields[1]);
+          }
+        }
+      } catch (IllegalArgumentException | DateTimeException ignored) {
+        // Report malformed cursor values through the same client error.
+      }
+      throw error(BAD_REQUEST, "订单游标无效");
+    }
+
+    static String encode(Map<String, Object> row) {
+      var createdAt = ((Timestamp) row.get("createdAt")).toInstant();
+      String value = createdAt + "|" + row.get("id");
+      return Base64.getUrlEncoder().withoutPadding().encodeToString(value.getBytes(StandardCharsets.UTF_8));
+    }
+  }
+
+  public OrderPage ordersPage(String buyer, boolean staff, int size, String cursor) {
+    if (size < 1 || size > 100) throw error(BAD_REQUEST, "每页订单数应在 1 至 100 之间");
+    var sql = new StringBuilder(ORDER_SQL).append(staff ? " where true" : " where o.buyer=?");
+    List<Object> args = new ArrayList<>();
+    if (!staff) args.add(buyer);
+    if (cursor != null) {
+      var before = OrderCursor.parse(cursor);
+      sql.append(" and (o.created_at,o.id)<(?,?)");
+      args.add(Timestamp.from(before.createdAt()));
+      args.add(before.id());
+    }
+    args.add(size + 1);
+    var rows = db.queryForList(sql.append(ORDER_SORT).append(" limit ?").toString(), args.toArray());
+    boolean hasNext = rows.size() > size;
+    var page = hasNext ? rows.subList(0, size) : rows;
+    return new OrderPage(hydrateOrders(page), hasNext ? OrderCursor.encode(page.get(size - 1)) : null);
   }
 
   private void release(String quote) {

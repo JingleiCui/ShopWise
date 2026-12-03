@@ -26,6 +26,7 @@ test("buyer submits a return for the selected order line",async({page})=>{
     const path=new URL(route.request().url()).pathname;
     const data:Record<string,unknown>={
       "/api/me":{username:"pilot",role:"BUYER"},
+      "/api/v1/discovery/merchants":[{shop:"fixture.myshopify.com",name:"样例商家",checkout:true,binding:true}],
       "/api/csrf":{header:"X-CSRF-TOKEN",token:"fixture"},
       "/api/v1/merchant/binding":{enabled:true,bound:true},
       "/api/v1/merchant/orders":[{id:orderId,name:"订单 1",financial_status:"paid",fulfillments:[],

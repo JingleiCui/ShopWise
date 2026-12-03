@@ -9,7 +9,6 @@ import java.time.OffsetDateTime;
 import java.util.*;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -22,19 +21,19 @@ import tools.jackson.databind.*;
 class ShopifyOrderInbox {
     private static final int MAX_BODY=1_048_576;
     private static final Set<String> TOPICS=Set.of("orders/create","orders/updated","refunds/create");
-    private final String shop;
-    private final String secret;
+    private final MerchantRegistry merchants;
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final MerchantOrderProjection projection;
     private final ShopifyRefundReceipts refunds;
 
-    ShopifyOrderInbox(JdbcTemplate db,ObjectMapper json,ShopifyRefundReceipts refunds,MerchantOrderProjection projection,@Value("${SHOPIFY_PILOT_SHOP:}") String shop,
-                      @Value("${SHOPIFY_WEBHOOK_SECRET:}") String secret) {
-        this.db=db; this.json=json; this.refunds=refunds; this.projection=projection; this.shop=shop; this.secret=secret;
-        if ((!shop.isEmpty() || !secret.isEmpty()) &&
-            (!shop.matches("[a-z0-9][a-z0-9-]*\\.myshopify\\.com") || secret.length()<24))
-            throw new IllegalArgumentException("Configure a valid Shopify pilot shop and webhook secret");
+    ShopifyOrderInbox(JdbcTemplate db, ObjectMapper json, ShopifyRefundReceipts refunds,
+                      MerchantOrderProjection projection, MerchantRegistry merchants) {
+        this.db = db;
+        this.json = json;
+        this.refunds = refunds;
+        this.projection = projection;
+        this.merchants = merchants;
     }
 
     @PostMapping("/webhooks/shopify")
@@ -44,10 +43,12 @@ class ShopifyOrderInbox {
         @RequestHeader("X-Shopify-Hmac-Sha256") String signature,
         @RequestHeader("X-Shopify-Topic") String topic,
         @RequestHeader("X-Shopify-Event-Id") String event) throws IOException {
-        if (shop.isEmpty() || !shop.equals(from)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        var merchant = merchants.find(from);
+        if (merchant == null || merchant.webhook().isBlank()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        String shop = merchant.domain();
         byte[] raw=request.getInputStream().readNBytes(MAX_BODY+1);
         if (raw.length>MAX_BODY) throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE);
-        if (!verify(raw,signature,secret)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if (!verify(raw,signature,merchant.webhook())) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         if (!TOPICS.contains(topic)) return ResponseEntity.noContent().build();
         if (!event.matches("[A-Za-z0-9-]{1,128}")) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         try {
@@ -81,6 +82,16 @@ class ShopifyOrderInbox {
                 }
             }
             snapshot.put("fulfillments",parcels);
+            var titles = new LinkedHashSet<String>();
+            var variants = new LinkedHashSet<String>();
+            for (var line : data.path("line_items")) {
+                String title = line.path("title").asString("");
+                String variant = "gid://shopify/ProductVariant/" + line.path("variant_id").asString("");
+                if (variants.size() < 50 && MerchantReturns.gid(variant, "ProductVariant")) variants.add(variant);
+                if (!title.isBlank() && titles.size() < 20) titles.add(title.substring(0, Math.min(200, title.length())));
+            }
+            snapshot.put("productTitles", titles);
+            snapshot.put("productVariants", variants);
             if (data.has("line_items") && data.has("fulfillments"))
                 snapshot.put("returnableLines",ShopifyRefundReceipts.shippedLines(data));
             db.update("""
@@ -104,13 +115,13 @@ class ShopifyOrderInbox {
     @Scheduled(fixedDelay=3000)
     @Transactional
     public void project() {
-        if (shop.isEmpty()) return;
         var batch=db.queryForList("""
             select shop,event_id,order_gid,customer_gid,source_updated,snapshot::text
-              from shopify_inbox where shop=? and processed_at is null
+              from shopify_inbox where processed_at is null
               order by received_at,event_id limit 30 for update skip locked
-            """,shop);
+            """);
         for(var item:batch) {
+            String shop = (String) item.get("shop");
             projection.store(shop,(String)item.get("order_gid"),(String)item.get("customer_gid"),
                 ((java.sql.Timestamp)item.get("source_updated")).toInstant().atOffset(java.time.ZoneOffset.UTC),(String)item.get("snapshot"));
             db.update("update shopify_inbox set processed_at=now() where shop=? and event_id=?",shop,item.get("event_id"));
@@ -123,10 +134,25 @@ class ShopifyOrderInbox {
     @GetMapping("/api/v1/merchant/orders")
     List<JsonNode> orders(java.security.Principal buyer,HttpServletResponse response) {
         response.setHeader("Cache-Control","no-store");
+        return owned(buyer, merchants.selectedDomain(), null, null);
+    }
+
+    List<JsonNode> owned(java.security.Principal buyer, String shop, String number, String orderId) {
+        var args = new ArrayList<Object>(List.of(shop, buyer.getName()));
+        String where = "";
+        if (number != null) {
+            where = " and lower(ltrim(o.snapshot->>'name', '#'))=lower(?)";
+            args.add(number);
+        }
+        if (orderId != null) {
+            where += " and o.order_gid=?";
+            args.add(orderId);
+        }
         return db.query("""
-          select ((o.snapshot - 'shopwise_checkout_ref') || jsonb_build_object('id',o.order_gid))::text from merchant_orders o join merchant_binding b
-          on b.shop=o.shop and b.customer_gid=o.customer_gid
-          where o.shop=? and b.buyer=? order by o.source_updated desc limit 50
-          """,(r,i)->json.readTree(r.getString(1)),shop,buyer.getName());
+          select ((o.snapshot - 'shopwise_checkout_ref') || jsonb_build_object('id',o.order_gid))::text
+            from merchant_orders o join merchant_binding b on b.shop=o.shop and b.customer_gid=o.customer_gid
+           where o.shop=? and b.buyer=?
+          """ + where + " order by o.source_updated desc, o.order_gid desc limit 50",
+            (r,i) -> json.readTree(r.getString(1)), args.toArray());
     }
 }

@@ -36,6 +36,10 @@ interface Order extends Quote {
   status: string;
   events: { status: string; at: string }[];
 }
+interface OrderPage {
+  items: Order[];
+  nextCursor: string | null;
+}
 interface Return {
   id: string;
   orderId: string;
@@ -116,28 +120,63 @@ export const catalog = async () => {
   products.value = await api("/products");
 };
 const temporaryLinks = new Map<string, { expires: number; links: unknown[] }>();
-export async function refresh() {
-  if (!user.value) return;
-  const active = user.value.username;
-  const [o, r, c, h] = await Promise.all([
-    api("/orders"),
-    api("/returns"),
-    staff.value ? null : api("/cart"),
-    api(staff.value ? "/staff/chats" : "/chat"),
-  ]);
-  if (user.value?.username !== active) return;
-  orders.value = o;
-  returns.value = r;
-  if (c) cart.value = c;
-  if (staff.value) {
-    inbox.value = h;
-    return;
+const ORDER_PAGE_SIZE = 20;
+const orderCursors: (string | null)[] = [null];
+export const orderPageIndex = ref(0);
+export const hasNextOrderPage = ref(false);
+export const latestOrder = ref<Order | null>(null);
+const versions = { orders: 0, latest: 0, returns: 0, cart: 0, chat: 0, inbox: 0 };
+type Section = keyof typeof versions;
+
+async function load<T>(section: Section, path: string, apply: (data: T) => void) {
+  const active = user.value;
+  if (!active) return;
+  const request = ++versions[section];
+  const isCurrent = () => user.value === active && request === versions[section];
+  try {
+    const data: T = await api(path);
+    if (isCurrent()) apply(data);
+  } catch (error) {
+    if (isCurrent()) throw error;
   }
+}
+
+export function loadOrderPage(index = orderPageIndex.value) {
+  const cursor = orderCursors[index];
+  if (cursor === undefined) return;
+  const params = new URLSearchParams({ pageSize: String(ORDER_PAGE_SIZE) });
+  if (cursor !== null) params.set("cursor", cursor);
+  return load<OrderPage>("orders", "/orders?" + params, data => {
+    orders.value = data.items;
+    orderPageIndex.value = index;
+    orderCursors.splice(index + 1);
+    hasNextOrderPage.value = data.nextCursor != null;
+    if (data.nextCursor != null) orderCursors.push(data.nextCursor);
+    if (index === 0) {
+      ++versions.latest;
+      latestOrder.value = data.items[0] ?? null;
+    }
+  });
+}
+
+function applyChat(data: Chat) {
   for (const [id, entry] of temporaryLinks)
     if (Date.now() >= entry.expires) temporaryLinks.delete(id);
-  for (const message of h.messages)
+  for (const message of data.messages)
     message.external = temporaryLinks.get(String(message.id))?.links || [];
-  chat.value = h;
+  chat.value = data;
+}
+
+export async function refresh(...sections: Section[]) {
+  const tasks = {
+    orders: loadOrderPage,
+    latest: () => load<OrderPage>("latest", "/orders?pageSize=1", data => { latestOrder.value = data.items[0] ?? null; }),
+    returns: () => load<Return[]>("returns", "/returns", data => { returns.value = data; }),
+    cart: () => load<typeof cart.value>("cart", "/cart", data => { cart.value = data; }),
+    chat: () => load<Chat>("chat", "/chat", applyChat),
+    inbox: () => load<Chat[]>("inbox", "/staff/chats", data => { inbox.value = data; }),
+  };
+  await Promise.all(sections.map(section => tasks[section]()));
 }
 export function reset() {
   temporaryLinks.clear();
@@ -145,6 +184,10 @@ export function reset() {
   cart.value = { lines: [], subtotal: 0 };
   quote.value = null;
   orders.value = [];
+  orderCursors.splice(1);
+  orderPageIndex.value = 0;
+  hasNextOrderPage.value = false;
+  latestOrder.value = null;
   returns.value = [];
   chat.value = null;
   inbox.value = [];
@@ -155,6 +198,8 @@ export async function stream(
   onStatus: (s: string) => void,
   confirmedQuoteId?: string,
 ) {
+  const active = user.value;
+  ++versions.chat;
   const r = await fetch("/api/chat/stream", {
     method: "POST",
     headers: await writeHeaders(),
@@ -179,6 +224,7 @@ export async function stream(
     const v = JSON.parse(data);
     if (type === "status") onStatus(v.text);
     if (type === "error") throw Error(v.message);
+    if (user.value !== active) return;
     if (type === "message" && Array.isArray(v.external) && v.external.length) {
       temporaryLinks.set(String(v.id), {
         expires: Date.now() + 540000,

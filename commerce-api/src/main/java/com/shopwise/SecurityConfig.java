@@ -50,6 +50,7 @@ class SecurityConfig {
         .authorizeHttpRequests(
             auth -> {
                 auth.requestMatchers(HttpMethod.POST,"/api/v1/assistant/turn","/webhooks/shopify").permitAll();
+                auth.requestMatchers("/api/v1/assistant/resume").hasRole("BUYER");
                 auth.requestMatchers("/api/v1/merchant/staff/**").hasRole("STAFF");
                 auth.requestMatchers("/api/v1/merchant/**").hasRole("BUYER");
                 auth.requestMatchers(HttpMethod.GET,"/api/csrf","/api/storefront","/api/v1/discovery","/api/v1/discovery/**").permitAll();

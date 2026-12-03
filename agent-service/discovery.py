@@ -11,7 +11,8 @@ import httpx
 from langgraph.graph import END, START, StateGraph
 
 import config
-from intents import choose, offline, SPECS, USES, WORDS
+from intents import choose, offline, USES, WORDS
+from product_constraints import update as update_constraints, verify as check_repriced_offer
 
 class DiscoveryState(TypedDict, total=False):
     turn: str
@@ -41,47 +42,48 @@ def compare_indices(message):
     return list(dict.fromkeys(int(rank) if rank.isdigit() else digits[rank] for rank in ranks))
 
 def route(state):
-    if product_refs.get():
-        return {"action": "inspect", "indices": [], "note": ""}
     msg=external_text(user_message.get())
     filters={k:v for k,v in state.get("filters",{}).items() if k not in {"keyword","spec","use"} or not PRIVATE.search(str(v))}
-    metrics=turn_meta.get()
     explicit=offline(msg)
+    if product_refs.get():
+        update_constraints(filters, msg)
+        return {"filters": filters, "action": "inspect", "indices": [], "note": ""}
+    metrics=turn_meta.get()
+    model_started = time.monotonic()
     try:
         timeout = 4 if config.MODEL_TRANSPORT == "ollama" else 2
         intent=choose(msg,{k:v for k,v in filters.items() if k!="city"},metrics,timeout=timeout)
     except Exception as error:
-        metrics.update(mode="offline",degradation="model_timeout" if "timeout" in type(error).__name__.lower() else "model_unavailable")
+        failure = "model_timeout" if "timeout" in type(error).__name__.lower() else "model_unavailable"
+        metrics.update(mode="offline", degradation=failure, modelDegradation=failure)
         intent=explicit
+    finally:
+        metrics["modelMs"] = round((time.monotonic() - model_started) * 1000, 2)
     new_product = re.search(r"^(?:换成|换个|换一种|换看|改看|改搜|想改看)\s*(.+)", msg)
     term=next((en for zh,en in TERMS.items() if zh in msg),None) or (intent.keyword if intent.keyword in WORDS and intent.keyword in msg else None)
     if term and term != filters.get("keyword") or new_product:
-        for key in ("keyword", "spec", "use", "category"):
+        for key in ("keyword", "spec", "use", "category", "requiredColors", "excludedColors", "requiredSpecs", "excludedSpecs"):
             filters.pop(key, None)
     if new_product and not term:
         return {"filters": filters, "action": "clarify", "refs": [], "indices": [],
                 "note": "已切换商品。请提供商品的英文名或型号，也可直接用页面搜索。"}
-    for key in ("budget","spec","use","inStock","category"):
-        val=getattr(explicit,key)
-        if val is None and key != "inStock":
-            val=getattr(intent,key)
-        if key=="spec" and val not in SPECS or key=="use" and val not in USES:
-            continue
+    filters.pop("spec", None)
+    update_constraints(filters, msg)
+    for key in ("use", "category"):
+        val = getattr(explicit, key)
         if val is not None:
-            filters[key]=val
-    if re.search("预算不限|不限预算",msg):
-        filters.pop("budget",None)
+            filters[key] = val
     city=re.search(r"(?:寄到|送到|收货地[为是]?|配送至)\s*([\u4e00-\u9fff]{2,8}?)(?:市|[，,。、\s]|的|$)",msg)
     if city:
         filters["city"]=city[1]
-    if "到手" in msg:
-        filters["landed"]=True
     if term and not re.search(r"[@:/]|\d{5,}",term):
         filters["keyword"]=term
     if not filters.get("keyword") and re.fullmatch(r"[a-zA-Z][a-zA-Z -]{1,55}",msg):
         filters["keyword"]=msg
     # Explicit commercial and support actions never run on this read-only graph.
     action = explicit.action if explicit.action not in {"search", "external"} else intent.action
+    if action in {"policy", "compare"} and term and not state.get("refs") and not compare_indices(msg):
+        action = "search"
     action="compare" if action=="compare" else ("search" if action in {"search","external"} else "help")
     return {"filters":filters,"action":action,"indices":compare_indices(msg),"note":""}
 
@@ -90,14 +92,18 @@ def get(path,params):
         raise RuntimeError("invalid commerce host")
     meta=turn_meta.get()
     remaining=max(.1,meta["deadline"]-time.monotonic())
-    r=httpx.get(config.COMMERCE_URL+"/api/v1/discovery"+path,params=params,timeout=min(remaining,7.8),
-                headers={"X-Request-Id":meta["requestId"]},follow_redirects=False,trust_env=False)
-    r.raise_for_status()
-    return r.json()
+    start = time.monotonic()
+    try:
+        r=httpx.get(config.COMMERCE_URL+"/api/v1/discovery"+path,params=params,timeout=min(remaining,7.8),
+                    headers={"X-Request-Id":meta["requestId"]},follow_redirects=False,trust_env=False)
+        r.raise_for_status()
+        return r.json()
+    finally:
+        meta["catalogMs"].append(round((time.monotonic() - start) * 1000, 2))
 
 def fetch(state):
     if state["action"] == "inspect":
-        turn_meta.get()["answer"] = inspect_products(product_refs.get(), user_message.get())
+        turn_meta.get()["answer"] = inspect_products(product_refs.get(), user_message.get(), state.get("filters", {}))
         return {}
     if state["action"] == "clarify":
         return {}
@@ -115,10 +121,8 @@ def fetch(state):
             return {"note":"请先搜索并选出至少两款商品。"}
         meta=turn_meta.get()
         by_ref = lookup_references(refs)
-        if filters.get("inStock"):
-            by_ref = {ref: offer for ref, offer in by_ref.items() if offer.get("available") is True}
         visible=[ref for ref in refs if tuple(ref) in by_ref]
-        cards.extend(by_ref[tuple(ref)] for ref in visible)
+        cards.extend(check_repriced_offer(by_ref[tuple(ref)], filters) for ref in visible)
         if len(cards)<len(refs):
             meta["degradation"]="source_partial"
         note="已重新核对候选规格与商品报价。运费及进口税费由商家确认。"
@@ -126,6 +130,11 @@ def fetch(state):
             note="可复价的商品不足两款，请重新搜索或更换候选。"
         elif len(cards)<len(refs):
             note+=" 部分候选暂时无法复价。"
+        if any("constraintStatus" in card for card in cards):
+            matching = sum(card.get("meetsFilters", False) for card in cards)
+            note += f" {matching} 款符合当前筛选条件。"
+        if cards and re.search("调光|亮度|能退|退货|售后", user_message.get()):
+            note += "\n" + inspection_details(cards, user_message.get(), filters)
         return {"refs":visible,"note":note}
     if not filters.get("keyword"):
         return {"note":"请告诉我商品类型，例如阅读灯、耳机或背包。"}
@@ -135,7 +144,7 @@ def fetch(state):
     if not safe_keyword or len(safe_keyword)>80:
         return {"note":"请提供用于检索的商品名称。"}
     query=" ".join([safe_keyword]+[descriptors.get(filters[k],filters[k]) for k,allowed in
-        (("spec",SPECS),("use",USES)) if filters.get(k) in allowed])
+        (("use",USES),) if filters.get(k) in allowed])
     args={"q":query}
     if "budget" in filters:
         args["budget"]=filters["budget"]
@@ -145,9 +154,14 @@ def fetch(state):
         turn_meta.get()["degradation"]="catalog_unavailable"
         return {"refs":[],"note":"商品来源暂不可用，请稍后重试。"}
     turn_meta.get()["sources"]={source["provider"]:source["status"] for source in batch["sources"]}
-    for source in batch["sources"]:
-        cards.extend(o for o in source["offers"] if not filters.get("inStock") or o.get("available") is True)
-    live_matches.get().extend(batch.get("matches", []))
+    candidates = [check_repriced_offer(offer, filters) for source in batch["sources"] for offer in source["offers"]]
+    cards.extend(sorted((card for card in candidates if card.get("constraintStatus") != "unmet"),
+                        key=lambda card: card.get("constraintStatus") == "unknown"))
+    displayed = {card["provider"] + "/" + card["variantId"] for card in cards}
+    for match in batch.get("matches", []):
+        members = [ref for ref in match["offers"] if ref in displayed]
+        if len(members) >= 2:
+            live_matches.get().append({**match, "offers": members})
     refs=[[o["provider"],o["variantId"]] for o in cards[:16]]
     failed=[s["provider"] for s in batch["sources"] if s["status"] not in {"ok","empty","disabled"}]
     note="按中国大陆收货查询。具体地址、运费与进口税费待商家确认。"
@@ -157,6 +171,8 @@ def fetch(state):
         note="当前商品来源暂不可用，请稍后重试。"
     elif not refs:
         note="暂时没有可展示的候选，可以调整商品类型或预算。"
+    if any(card.get("constraintStatus") == "unknown" for card in cards):
+        note += " 部分候选条件待商家核实，请查看商品卡。"
     if failed:
         if available_source:
             turn_meta.get()["degradation"]="source_partial"
@@ -188,29 +204,41 @@ def lookup_references(refs):
                 for offers in pool.map(lookup, requests) for offer in offers}
 
 
-def inspect_products(refs, question):
+def inspect_products(refs, question, filters):
     meta = turn_meta.get()
     cards = live_cards.get()
     found = lookup_references(refs)
-    cards.extend(found[ref] for ref in refs if ref in found)
+    cards.extend(check_repriced_offer(found[ref], filters) for ref in refs if ref in found)
     if not cards:
         meta["degradation"] = "catalog_unavailable"
         return "暂时无法核对所选商品，请稍后重试。"
 
+    text = inspection_details(cards, question, filters)
+    if len(cards) < len(refs):
+        meta["degradation"] = "source_partial"
+        text += "\n部分所选商品暂时无法核对。"
+    return text
+
+
+def inspection_details(cards, question, filters):
     question = external_text(question)
     show_price = bool(re.search("价格|便宜|预算|多少钱|报价", question))
     show_stock = bool(re.search("库存|有货|缺货|现货", question))
+    show_policy = bool(re.search("能.{0,3}退|退货|退换|售后|保修", question))
     show_dimming = bool(re.search("调光|亮度", question))
     show_shipping = bool(re.search("运费|税费|到手|配送|发货|寄到|到货", question))
     lines = []
-    if show_shipping:
+    if show_shipping or filters.get("landed"):
         lines.append("运费、进口税费及具体地址的配送条件由商家确认。")
-    if not any((show_price, show_stock, show_dimming, show_shipping)):
+    if not any((show_price, show_stock, show_dimming, show_shipping, show_policy)):
         lines.append("以下是商家目前提供、可直接比较的信息。")
     for offer in cards:
         title = offer.get("title") or "所选商品"
         attributes = offer.get("attributes") or {}
         parts = []
+        if show_policy:
+            policy, shop = offer.get("returnPolicy"), offer.get("merchantShop")
+            parts.append(f"商家条款 {shop} {policy}" if policy and shop else "商家未提供可核实的退货条款")
         if show_dimming:
             facts = [f"{key} {value}" for key, value in attributes.items()
                      if re.search(r"调光|亮度|dimm|brightness", key, re.I)]
@@ -218,18 +246,15 @@ def inspect_products(refs, question):
             if not facts and re.search(r"调光|亮度|dimm|brightness", variant, re.I):
                 facts.append(variant)
             parts.append(" / ".join(facts) if facts else "商家未提供可核实的调光规格")
-        if show_price or not any((show_stock, show_dimming, show_shipping)):
+        if show_price or not any((show_stock, show_dimming, show_shipping, show_policy)):
             currency, amount = offer.get("currency"), offer.get("price")
             parts.append(f"商品价 {currency} {amount}" if currency and amount is not None else "商品价待确认")
         if show_stock:
             parts.append({True: "商家显示有货", False: "商家显示缺货"}.get(offer.get("available"), "库存待核实"))
-        if not any((show_price, show_stock, show_dimming, show_shipping)):
+        if not any((show_price, show_stock, show_dimming, show_shipping, show_policy)):
             parts.append(offer.get("variant") or "商家未提供规格")
         if parts:
             lines.append(f"{title}：{'；'.join(parts)}。")
-    if len(cards) < len(refs):
-        meta["degradation"] = "source_partial"
-        lines.append("部分所选商品暂时无法核对。")
     return "\n".join(lines)
 
 
@@ -243,7 +268,7 @@ def graph_for(saver):
     return builder.compile(checkpointer=saver)
 
 def turn(graph,thread,message,request_id=None,references=None):
-    meta={"requestId":request_id or uuid4().hex,"deadline":time.monotonic()+8.2,"tokens":0,"mode":"offline"}
+    meta={"requestId":request_id or uuid4().hex,"deadline":time.monotonic()+8.2,"tokens":0,"mode":"offline","modelMs":0,"catalogMs":[]}
     meta_token=turn_meta.set(meta)
     cards=[]
     token=live_cards.set(cards)
@@ -255,8 +280,9 @@ def turn(graph,thread,message,request_id=None,references=None):
         state=graph.invoke({"turn":uuid4().hex},{"configurable":{"thread_id":"discovery/"+thread}})
         return {"text":meta.get("answer", state["note"]),"filters":state.get("filters", {}),"offers":cards,"matches":matches,
                 "requestId":meta["requestId"],"status":"degraded" if meta.get("degradation") else "ok",
-                "degradation":meta.get("degradation"),"routing":meta["mode"],"tokens":meta["tokens"],
-                "comparison":state["action"]=="compare","sources":meta.get("sources",{}),"evidence":{"shipping":"unknown","tax":"unknown"}}
+                "degradation":meta.get("degradation"),"modelDegradation":meta.get("modelDegradation"),"routing":meta["mode"],"tokens":meta["tokens"],
+                "timings":{"modelMs":meta["modelMs"], "catalogMs":meta["catalogMs"]},
+                "comparison":state["action"]=="compare","selectedOffers":state["action"]=="inspect","sources":meta.get("sources",{}),"evidence":{"shipping":"unknown","tax":"unknown"}}
     finally:
         product_refs.reset(refs_token)
         live_cards.reset(token)

@@ -19,7 +19,13 @@ import tools.jackson.databind.*;
 class DiscoveryChat {
     static final String PUBLIC_THREAD = DiscoveryChat.class.getName() + ".catalog";
     record OfferRef(String provider, String variantId) {}
-    record Turn(String message, List<OfferRef> references, UUID requestId) {}
+    static final String BOUND_SHOP = DiscoveryChat.class.getName() + ".boundShop";
+    private static final String PENDING = DiscoveryChat.class.getName() + ".pending";
+    record Turn(String message, List<OfferRef> references, UUID requestId, String shop, String orderId, String variantId) {}
+    private record Pending(String buyer, String message, String shop, String orderId, String variantId, long expiresAt) implements java.io.Serializable {}
+    private static final java.util.regex.Pattern PROVIDER = java.util.regex.Pattern.compile(
+        "shopify|ebay|merchant-[a-z0-9][a-z0-9-]{0,62}\\.myshopify\\.com");
+
     private final URI endpoint;
     private final String key;
     private final ObjectMapper json;
@@ -35,17 +41,35 @@ class DiscoveryChat {
         this.merchant=merchant;
     }
 
+    @PostMapping(value="/resume", produces="text/event-stream")
+    void resume(HttpSession session, Authentication buyer, HttpServletResponse response) throws IOException {
+        Object previous = session.getAttribute(PENDING);
+        Object merchant = session.getAttribute(BOUND_SHOP);
+        if (buyer == null || !(previous instanceof Pending pending) || !(merchant instanceof String shop)
+            || !buyer.getName().equals(pending.buyer()) || pending.expiresAt() < System.currentTimeMillis()
+            || pending.shop() != null && !pending.shop().equals(shop)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有待继续的查询");
+        }
+        session.removeAttribute(PENDING);
+        session.removeAttribute(BOUND_SHOP);
+        turn(session, buyer, new Turn(pending.message(), List.of(), null, shop, pending.orderId(), pending.variantId()), response);
+    }
+
     @PostMapping(value="/turn",produces="text/event-stream")
     void turn(HttpSession session,Authentication buyer,@RequestBody Turn input,HttpServletResponse response) throws IOException {
         if (input.message()==null || input.message().isBlank() || input.message().length()>400)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请输入 1 至 400 字的购物需求");
         var references = input.references() == null ? List.<OfferRef>of() : input.references();
         if (references.size() > 4 || references.stream().anyMatch(ref -> ref == null
-                || !("shopify".equals(ref.provider()) || "ebay".equals(ref.provider()))
+                || ref.provider() == null || !PROVIDER.matcher(ref.provider()).matches()
                 || ref.variantId() == null || ref.variantId().isBlank() || ref.variantId().length() > 220)
                 || new HashSet<>(references).size() != references.size()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请选择最多 4 个不同的商品规格");
         }
+        if (input.shop() != null && !input.shop().matches("[a-z0-9][a-z0-9-]{0,62}\\.myshopify\\.com")
+            || input.orderId() != null && (!MerchantReturns.gid(input.orderId(), "Order") || input.shop() == null)
+            || input.variantId() != null && (!MerchantReturns.gid(input.variantId(), "ProductVariant") || input.shop() == null))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择有效的商家订单");
         // Stable across replicas without disclosing the browser session identifier to the Agent.
         Object publicThread = session.getAttribute(PUBLIC_THREAD);
         UUID thread = publicThread instanceof UUID existing ? existing : UUID.nameUUIDFromBytes(
@@ -72,7 +96,14 @@ class DiscoveryChat {
                 out.flush();
                 try {
                     if (service != null) {
-                        var result = merchant.answer(service, input.message(), buyer, session, response);
+                        var result = merchant.answer(service, input.message(), buyer, session, input.shop(), input.orderId(), input.variantId());
+                        if ("bind".equals(result.serviceAction()) && buyer != null) {
+                            session.removeAttribute(BOUND_SHOP);
+                            session.setAttribute(PENDING, new Pending(buyer.getName(), input.message(),
+                                input.shop(), input.orderId(), input.variantId(), System.currentTimeMillis() + Duration.ofMinutes(8).toMillis()));
+                        } else {
+                            session.removeAttribute(PENDING);
+                        }
                         outcome = "merchant_" + service.name().toLowerCase(Locale.ROOT);
                         out.print("event: message\ndata: "+json.writeValueAsString(result)+"\n\n");
                         return;
@@ -89,6 +120,8 @@ class DiscoveryChat {
                     out.print("event: error\ndata: {\"message\":\"查询中断，请重试\"}\n\n");
                 } catch(IOException e) {
                     out.print("event: error\ndata: {\"message\":\"导购服务暂不可用，可使用商品搜索\"}\n\n");
+                } catch(ResponseStatusException e) {
+                    out.print("event: error\ndata: " + json.writeValueAsString(Map.of("message", e.getReason() == null ? "查询失败" : e.getReason())) + "\n\n");
                 } catch(org.springframework.dao.DataAccessException e) {
                     out.print("event: error\ndata: {\"message\":\"合作店记录暂时无法查询，请稍后重试\"}\n\n");
                 }

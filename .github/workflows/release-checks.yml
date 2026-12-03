@@ -20,6 +20,7 @@ jobs:
           --health-cmd "pg_isready -U shopwise -d shopwise"
           --health-interval 5s --health-timeout 3s --health-retries 12
     env:
+      COMPOSE_PROJECT_NAME: ci-release
       SHOPWISE_DB_MODE: external
       SHOPWISE_DB_PORT: "25439"
       PORT: "28081"
@@ -64,20 +65,20 @@ jobs:
       - name: Run browser tests and load gate against two deterministic catalog providers
         shell: bash
         run: |
-          SPRING_PROFILES_ACTIVE=load-fixture SHOPWISE_LOAD_BOTH=true SHOPWISE_DEMO_ORDERS=true python scripts/dev.py start --project ci-release &
+          SPRING_PROFILES_ACTIVE=load-fixture SHOPWISE_LOAD_BOTH=true SHOPWISE_DEMO_ORDERS=true python scripts/dev.py start &
           supervisor=$!
-          trap 'python scripts/dev.py stop --project ci-release || true; wait "$supervisor" || true' EXIT
+          trap 'python scripts/dev.py stop || true; wait "$supervisor" || true' EXIT
           ready=0
           for attempt in {1..120}; do
-            if curl -fsS http://127.0.0.1:28081/api/health/ready &&
-               curl -fsS http://127.0.0.1:28082/health/ready &&
+            if curl -fsS "http://127.0.0.1:$PORT/api/health/ready" &&
+               curl -fsS "http://127.0.0.1:$AGENT_PORT/health/ready" &&
                curl -fsS "$SHOPWISE_WEB_URL" -o /dev/null; then ready=1; break; fi
             kill -0 "$supervisor" || exit 1
             sleep 1
           done
           test "$ready" = 1
           (cd web && SHOPWISE_DEMO_E2E=1 SHOPWISE_DEMO_WEB_URL="$SHOPWISE_WEB_URL" npx playwright test --workers=1)
-          python scripts/load_discovery.py --both --report .local/discovery-load.json
+          python scripts/load_discovery.py --port "$SHOPWISE_WEB_PORT" --both --report .local/discovery-load.json
       - name: Build Java and Agent production images
         run: |
           docker build -t shopwise-java:ci commerce-api

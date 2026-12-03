@@ -1,10 +1,11 @@
 """Stdlib tests, including a real three-process lifecycle in a Unicode path."""
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
 import socket
+from socketserver import ThreadingTCPServer
 import subprocess
 import sys
 import tempfile
@@ -20,12 +21,64 @@ import dev_data
 @contextmanager
 def temporary_root():
     with tempfile.TemporaryDirectory(prefix="商城 测试 ") as folder:
-        root = Path(folder)
+        root = Path(folder).resolve()
         with patch.object(dev, "ROOT", root):
             yield root
 
 
 class LauncherTests(unittest.TestCase):
+    def test_start_builds_only_changed_components_and_retries_failed_build(self):
+        with temporary_root() as root:
+            java = root / "commerce-api"
+            agent = root / "agent-service"
+            web = root / "web"
+            sources = [
+                java / "src/main/resources/db/migration/V1__fixture.sql",
+                agent / "uv.lock",
+                web / "package-lock.json",
+            ]
+            artifacts = {
+                java: java / "target/fixture.jar",
+                agent: agent / ".venv/python",
+                web: web / "node_modules/vite.js",
+            }
+            for source in sources:
+                source.parent.mkdir(parents=True)
+                source.write_text("first", encoding="utf-8")
+            built = []
+            fail = set()
+
+            def build(argv, env, folder):
+                built.append(folder.name)
+                if folder in fail:
+                    raise subprocess.CalledProcessError(1, argv)
+                artifact = artifacts[folder]
+                artifact.parent.mkdir(exist_ok=True, parents=True)
+                artifact.touch()
+
+            with patch.multiple(dev, JAR=artifacts[java], INTERPRETER=artifacts[agent], VITE=artifacts[web]), \
+                 patch.object(dev, "python_identity", return_value="python-3.12", create=True), \
+                 patch.object(dev, "node_version", return_value="node-22", create=True), \
+                 patch.object(dev, "binary", side_effect=lambda name, env: name), patch.object(dev, "run", side_effect=build):
+                dev.sync_builds({})
+                self.assertEqual(built, ["commerce-api", "agent-service", "web"])
+                built.clear()
+                dev.sync_builds({})
+                self.assertEqual(built, [])
+                for source, expected in zip(sources, ("commerce-api", "agent-service", "web")):
+                    built.clear()
+                    source.write_text("updated", encoding="utf-8")
+                    dev.sync_builds({})
+                    self.assertEqual(built, [expected])
+                built.clear()
+                sources[0].unlink()
+                fail.add(java)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    dev.sync_builds({})
+                fail.clear()
+                dev.sync_builds({})
+                self.assertEqual(built, ["commerce-api", "commerce-api"])
+
     def test_environment_precedence(self):
         with temporary_root() as root, patch.dict(os.environ, {"PORT": "20002"}, clear=True):
             (root / ".env.local").write_text('PORT=20001\nSHOPWISE_WEB_PORT="20010"\n', encoding="utf-8-sig")
@@ -160,9 +213,7 @@ def fixture(folder, ports):
                                                   "--web-port", ports[2]]))
     service = [(name, [sys.executable, str(Path(__file__).resolve()), "--serve-health", port], local,
                 f"http://{dev.HOST}:{port}/") for name, port in zip(("commerce", "agent", "web"), ports)]
-    dummy_jar = local / "fixture.jar"
-    dummy_jar.touch()
-    with patch.multiple(dev, JAR=dummy_jar, INTERPRETER=dummy_jar, VITE=dummy_jar), patch.object(dev, "database"), \
+    with patch.object(dev, "sync_builds"), patch.object(dev, "database"), \
             patch.object(dev, "services_for", return_value=service), dev.ownership(local / "owner.lock"):
         dev.serve(env, local)
 
@@ -175,7 +226,8 @@ class HealthHandler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--serve-health"]:
-        with ThreadingHTTPServer((dev.HOST, int(sys.argv[2])), HealthHandler) as server:
+        # The loopback fixture must not wait for HTTPServer's reverse DNS lookup.
+        with ThreadingTCPServer((dev.HOST, int(sys.argv[2])), HealthHandler) as server:
             server.serve_forever()
     elif sys.argv[1:2] == ["--fixture"]:
         fixture(sys.argv[2], sys.argv[3:])

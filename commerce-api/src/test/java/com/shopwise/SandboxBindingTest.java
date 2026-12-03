@@ -186,6 +186,44 @@ class SandboxBindingTest {
         signedWebhook(shop,"orders/updated",body);
     }
 
+    @Test void approvedPartnerCatalogReturnsOnlyPublishedVariantsWithScopedSupport() throws Exception {
+        var storefront = mock(HttpClient.class);
+        var original = ReflectionTestUtils.getField(checkout,"http");
+        ReflectionTestUtils.setField(checkout, "http", storefront);
+        try {
+            when(storefront.<String>send(any(HttpRequest.class),any())).thenAnswer(call -> {
+                HttpRequest request = call.getArgument(0);
+                assertEquals("sandbox-check.myshopify.com", request.uri().getHost());
+                assertEquals("fixture-storefront-token", request.headers().firstValue("Shopify-Storefront-Private-Token").orElseThrow());
+                return response("""
+                    {"data":{"search":{"nodes":[
+                      {"id":"gid://shopify/Product/11","title":"台灯",
+                       "onlineStoreUrl":"https://example.com/products/lamp?campaign=summer",
+                       "variants":{"nodes":[{"id":"gid://shopify/ProductVariant/71","title":"蓝色",
+                         "availableForSale":true,"barcode":"4006381333931","price":{"amount":"229.00","currencyCode":"CNY"},
+                         "selectedOptions":[{"name":"Color","value":"Blue"}]}]}},
+                      {"id":"gid://shopify/Product/12","title":"未发布",
+                       "variants":{"nodes":[{"id":"gid://shopify/ProductVariant/72"}]}}
+                    ]}}}
+                    """);
+            });
+            var result = send("/api/v1/discovery?q=desk%20lamp&budget=300",null,null,null);
+            assertEquals(200,result.statusCode(),result.body());
+            var sources = json.readTree(result.body()).path("sources");
+            var source = sources.valueStream()
+                .filter(item -> item.path("provider").asString().equals("merchant-sandbox-check.myshopify.com"))
+                .findFirst().orElseThrow();
+            assertEquals(1,source.path("offers").size(),result.body());
+            var offer = source.path("offers").get(0);
+            assertEquals("sandbox-check.myshopify.com",offer.path("merchantShop").asString());
+            assertEquals("blue",offer.path("attributes").path("color").asString());
+            assertEquals("https://example.com/products/lamp?campaign=summer&variant=71",offer.path("url").asString());
+            assertFalse(result.body().contains("fixture-storefront-token"));
+        } finally {
+            ReflectionTestUtils.setField(checkout,"http",original);
+        }
+    }
+
     @Test void sandboxHostedCheckoutAndRefundAreVisibleInTheAssistant() throws Exception {
         String shop = "sandbox-check.myshopify.com";
         String order = "gid://shopify/Order/99100";

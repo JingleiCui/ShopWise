@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: ShopWise discovery and merchant pilot
+  title: ShopWise discovery and merchant service
   version: 1.0.0
 paths:
   /api/health/live:
@@ -83,6 +83,9 @@ paths:
               required: [message]
               properties:
                 message: {type: string, minLength: 1, maxLength: 400}
+                shop: {type: string, description: An approved Shopify domain used to scope service queries.}
+                orderId: {type: string, description: Optional order selection for the chosen shop.}
+                variantId: {type: string, description: Optional reference to a variant previously viewed at the selected shop.}
                 references:
                   type: array
                   maxItems: 4
@@ -92,14 +95,16 @@ paths:
                     type: object
                     required: [provider, variantId]
                     properties:
-                      provider: {enum: [shopify, ebay]}
+                      provider: {type: string, pattern: '^(shopify|ebay|merchant-[a-z0-9-]+\.myshopify\.com)$'}
                       variantId: {type: string, minLength: 1, maxLength: 220}
       responses:
         '200':
           description: >
             Status and message events. Catalog turns carry text, filters, offers, requestId, status, degradation,
-            routing, tokens, comparison, sources, and shipping and tax evidence. Buyer-service turns carry
-            text, orders, returns, and an optional serviceAction of login, bind, or merchant. Private records
+            routing, tokens, comparison, sources, and shipping and tax evidence. Repriced offers can carry
+            budgetCheck (within, over with overBy in CNY, or unknown) and constraintChecks with status and merchant evidence when verifiable. meetsFilters is true when every evaluated condition is met.
+            Buyer-service turns carry
+            text, shops, orders scoped by shop, returns, optional return or support drafts, and a serviceAction of login, bind, or merchant. Private records
             are scoped to a signed-in buyer with a current shop binding. A lookup failure emits an error event.
           headers:
             X-Request-Id:
@@ -112,7 +117,43 @@ paths:
         '409': {description: A turn is already active for the session}
         '429': {description: Search allowance exhausted}
         '503': {description: Conversation lock unavailable}
+  /api/v1/discovery/merchants:
+    get:
+      responses:
+        '200': {description: Public display names and service capabilities of approved merchants}
+  /api/v1/assistant/resume:
+    post:
+      parameters:
+        - {in: header, name: X-CSRF-TOKEN, required: true, schema: {type: string}}
+      responses:
+        '200': {description: SSE response for the question associated with the completed buyer binding}
+        '404': {description: No matching pending question for this buyer and verified binding}
+  /api/v1/merchant/staff/shops:
+    get:
+      responses:
+        '200': {description: Approved merchants for which the signed-in staff account has explicit membership}
+  /api/v1/merchant/staff/controls:
+    parameters:
+      - {$ref: '#/components/parameters/MerchantShop'}
+    get:
+      responses:
+        '200': {description: Current returnsPaused setting}
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [returnsPaused]
+              properties:
+                returnsPaused: {type: boolean}
+      responses:
+        '200': {description: Updated returnsPaused setting}
+        '403': {description: Staff lacks membership for this shop}
   /api/v1/merchant/checkout:
+    parameters:
+      - {$ref: '#/components/parameters/MerchantShop'}
     post:
       description: Bound pilot buyer previews a fresh hosted cart. No checkout URL is exposed yet.
       parameters:
@@ -144,6 +185,8 @@ paths:
         '422': {description: Merchant rejected requested items}
         '503': {description: Merchant checkout disabled}
   /api/v1/merchant/checkout/{id}/confirm:
+    parameters:
+      - {$ref: '#/components/parameters/MerchantShop'}
     post:
       parameters:
         - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
@@ -152,10 +195,14 @@ paths:
         '200': {description: Fresh merchant checkoutUrl}
         '409': {description: Quote changed or expired}
   /api/v1/merchant/orders:
+    parameters:
+      - {$ref: '#/components/parameters/MerchantShop'}
     get:
       responses:
         '200': {description: Order view scoped to the bound merchant identity}
   /api/v1/merchant/returns:
+    parameters:
+      - {$ref: '#/components/parameters/MerchantShop'}
     get:
       responses:
         '200': {description: Return requests belonging to the signed-in buyer}
@@ -178,6 +225,8 @@ paths:
         '404': {description: Order is unavailable to this buyer}
         '409': {description: 'Non-returnable order, insufficient quantity or reused request ID'}
   /api/v1/merchant/staff/returns/{id}/{action}:
+    parameters:
+      - {$ref: '#/components/parameters/MerchantShop'}
     post:
       parameters:
         - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
@@ -196,12 +245,18 @@ paths:
         '403': {description: Staff lacks shop access}
         '409': {description: 'Invalid transition, missing proof of successful refund or already-used receipt'}
 components:
+  parameters:
+    MerchantShop:
+      name: shop
+      in: query
+      description: Approved merchant domain. Omit only when a legacy default or single merchant is configured.
+      schema: {type: string}
   schemas:
     Source:
       type: object
       required: [provider, status, offers]
       properties:
-        provider: {enum: [shopify, ebay]}
+        provider: {type: string, pattern: '^(shopify|ebay|merchant-[a-z0-9-]+\.myshopify\.com)$'}
         status: {enum: [ok, empty, disabled, busy, timeout, unavailable]}
         offers: {type: array, items: {$ref: '#/components/schemas/Offer'}}
     Offer:
@@ -213,6 +268,8 @@ components:
         variantId: {type: string}
         title: {type: string}
         source: {type: string}
+        merchantShop: {type: [string, 'null']}
+        returnPolicy: {type: [string, 'null']}
         url: {type: string, format: uri}
         currency: {type: [string, 'null']}
         amountMinor: {type: [integer, 'null']}

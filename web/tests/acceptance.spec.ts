@@ -8,7 +8,7 @@ test.use({
     : {},
 });
 
-test("从货架对比商品、请助手核对和复价跳转", async ({ page, context }) => {
+test("杭州预算导购、货架对比和复价跳转", async ({ page, context }) => {
   const base = process.env.SHOPWISE_ACCEPT_WEB_URL;
   test.skip(!base, "Run via the ShopWise accept command");
   await context.route("**/*", async route => {
@@ -25,6 +25,23 @@ test("从货架对比商品、请助手核对和复价跳转", async ({ page, co
   await page.goto(base!);
   await expect(page.getByRole("heading", { name: "精选阅读灯" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "购物需求" })).toHaveCount(0);
+  await page.getByRole("button", { name: "选购助手", exact: true }).click();
+  const assistant = page.getByRole("complementary", { name: "选购助手" });
+  const ask = async (message: string) => {
+    await assistant.getByLabel("购物需求").fill(message);
+    await assistant.getByRole("button", { name: "发送", exact: true }).click();
+  };
+  await ask("找能寄到杭州、商品价不超过 300 元的阅读灯");
+  const firstAnswer = assistant.locator("article").last();
+  await expect(firstAnswer.getByText(/收货地 杭州.*预算 ¥300/)).toBeVisible({ timeout: 20000 });
+  await expect(firstAnswer.locator(".assistant-offers > li")).toHaveCount(2);
+  await ask("比较前两款");
+  const comparison = assistant.locator("article").last();
+  await expect(comparison.getByText("2 款符合当前筛选条件", { exact: false })).toBeVisible();
+  await expect(comparison.getByText(/收货地 杭州.*预算 ¥300/)).toBeVisible();
+  await expect(comparison.getByText("符合预算", { exact: true })).toHaveCount(2);
+  await assistant.getByRole("button", { name: "关闭选购助手" }).click();
+
   await page.getByLabel("商品价上限").fill("300");
   await page.getByRole("button", { name: "筛选" }).click();
 
@@ -43,7 +60,6 @@ test("从货架对比商品、请助手核对和复价跳转", async ({ page, co
   await expect(table.getByRole("row", { name: /运费与税费/ })).toContainText("待商家确认");
 
   await page.getByRole("button", { name: "帮我看差异" }).click();
-  const assistant = page.getByRole("complementary", { name: "选购助手" });
   await expect(assistant.getByRole("list", { name: "助手参考的商品" }).getByRole("listitem")).toHaveCount(2);
   await assistant.getByLabel("购物需求").fill("哪款支持调光？");
   const response = page.waitForResponse(result => result.url().endsWith("/api/v1/assistant/turn"));
@@ -52,8 +68,9 @@ test("从货架对比商品、请助手核对和复价跳转", async ({ page, co
     { provider: "shopify", variantId: "adjustable" },
     { provider: "shopify", variantId: "classic" },
   ]);
-  await expect(assistant.locator(".answer-bubble")).toContainText("三级调光", { timeout: 20000 });
-  await expect(assistant.locator(".answer-bubble")).toContainText("商家未提供可核实的调光规格");
+  const specificationAnswer = assistant.locator("article").last().locator(".answer-bubble");
+  await expect(specificationAnswer).toContainText("三级调光", { timeout: 20000 });
+  await expect(specificationAnswer).toContainText("商家未提供可核实的调光规格");
   await assistant.getByRole("button", { name: "关闭选购助手" }).click();
   await expect(table.getByRole("columnheader", { name: /经典阅读灯/ })).toBeVisible();
 

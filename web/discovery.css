@@ -170,6 +170,8 @@
 .answer-bubble { padding-inline: 0; }
 .assistant-offers button { display: flex; justify-content: space-between; gap: 8px; width: 100%; padding: 8px 0; text-align: left; border-top: 1px solid var(--sw-line); color: var(--sw-accent); font-size: .81rem; overflow-wrap: anywhere; }
 .assistant-offers strong { flex: none; }
+.assistant-checks { margin: 4px 0 8px; padding-inline-start: 18px; font-size: .79rem; }
+.offer-group-heading { margin-top: 12px; font-weight: 650; }
 .assistant-form { display: flex; align-items: end; gap: 7px; }
 .assistant-form textarea { flex: 1; min-width: 0; max-height: 145px; resize: vertical; padding: 8px; border: 1px solid var(--sw-line); border-radius: 8px; background: #f9f9fa; color: var(--sw-ink); }
 
@@ -232,4 +234,4 @@
 .assistant-service-card p { margin-top: 5px; }
 .assistant-auth { display: grid; gap: 8px; }
 .assistant-auth label { display: grid; gap: 4px; }
-.assistant-auth input { width: 100%; border: 1px solid #7e8491; border-radius: 6px; padding: 8px; }
+.assistant-auth input, .assistant-auth select { width: 100%; border: 1px solid #7e8491; border-radius: 6px; padding: 8px; }

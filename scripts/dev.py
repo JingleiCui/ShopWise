@@ -1,7 +1,8 @@
 """ShopWise's shared Windows/macOS local development entry point."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from datetime import datetime
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,7 @@ JAR = ROOT / "commerce-api/target/commerce-api-1.0.0.jar"
 INTERPRETER = ROOT / "agent-service/.venv" / ("Scripts/python.exe" if WINDOWS else "bin/python")
 VITE = ROOT / "web/node_modules/vite/bin/vite.js"
 MAVEN = ROOT / "commerce-api" / ("mvnw.cmd" if WINDOWS else "mvnw")
+BUILD_LOCK_TIMEOUT = 900
 
 
 def read_env(path):
@@ -101,7 +103,7 @@ def environment(args):
 
 
 def configure_demo(args, env):
-    prefixes = ("SHOPIFY_", "EBAY_", "DASHSCOPE_", "QWEN_", "SPRING_", "SERVER_", "SHOPWISE_SANDBOX_")
+    prefixes = ("SHOPIFY_", "EBAY_", "DASHSCOPE_", "QWEN_", "SPRING_", "SERVER_", "SHOPWISE_SANDBOX_", "SHOPWISE_MERCHANT", "SHOPWISE_PRODUCT_")
     settings = {"DB_URL", "DB_USER", "DB_PASSWORD", "DATABASE_URL", "COMMERCE_URL",
                 "SHOPWISE_API_URL", "AGENT_URL", "SHOPWISE_ECB_RATES_FILE", "SHOPWISE_ENV",
                 "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"}
@@ -147,7 +149,8 @@ def binary(name, env):
 
 
 def run(argv, env, cwd=ROOT, **kwargs):
-    return subprocess.run([str(v) for v in argv], cwd=cwd, env=env, check=True, **kwargs)
+    kwargs.setdefault("check", True)
+    return subprocess.run([str(v) for v in argv], cwd=cwd, env=env, **kwargs)
 
 
 def compose(env, *args):
@@ -306,14 +309,91 @@ def npm_command(env):
     return [binary("npm.cmd" if WINDOWS else "npm", env)]
 
 
+def python_identity(env):
+    request = env.get("SHOPWISE_UV_PYTHON", "3.12")
+    candidate = run([binary("uv", env), "python", "find", "--system", "--no-project", request],
+                    env, ROOT / "agent-service", check=False, capture_output=True, encoding="utf-8")
+    if candidate.returncode:
+        return (request, None)
+    executable = Path(candidate.stdout.strip()).resolve()
+    return (request, str(executable), executable.stat().st_mtime_ns)
+
+
+def node_version(env):
+    return run([binary("node", env), "--version"], env, capture_output=True, text=True).stdout.strip()
+
+
+def build_signature(folder, patterns, toolchain):
+    digest = sha256(json.dumps(toolchain).encode())
+    files = sorted({path for pattern in patterns for path in folder.glob(pattern) if path.is_file()})
+    for path in files:
+        digest.update(path.relative_to(folder).as_posix().encode() + b"\0")
+        digest.update(sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+@contextmanager
+def build_lock(path, check=None):
+    deadline = time.monotonic() + BUILD_LOCK_TIMEOUT
+    with ExitStack() as stack:
+        while True:
+            if check:
+                check()
+            try:
+                stack.enter_context(ownership(path))
+                break
+            except Busy as error:
+                if time.monotonic() >= deadline:
+                    raise ValueError("等待 ShopWise 构建锁超时") from error
+                time.sleep(.2)
+        yield
+
+
+def sync_builds(env, *, full=False, java_only=False, runtime_jar=None, check=None):
+    cache = ROOT / ".local" / "build"
+    components = [
+        ("commerce-api", JAR, ("src/main/**/*", ".mvn/**/*", "pom.xml", "mvnw", "mvnw.cmd"),
+         lambda: (binary("java", env), env.get("JAVA_HOME"))),
+    ]
+    if not java_only:
+        components.extend([
+            ("agent-service", INTERPRETER, ("pyproject.toml", "uv.lock", ".python-version"), lambda: python_identity(env)),
+            ("web", VITE, ("package.json", "package-lock.json", ".npmrc"), lambda: node_version(env)),
+        ])
+    with build_lock(cache / "build.lock", check):
+        for name, artifact, patterns, toolchain in components:
+            if check:
+                check()
+            folder = ROOT / name
+            stamp = cache / (name + ".sha256")
+            signature = build_signature(folder, patterns, toolchain())
+            if not full and artifact.is_file() and stamp.is_file() and stamp.read_text(encoding="ascii") == signature:
+                continue
+            stamp.unlink(missing_ok=True)
+            print(f"更新 ShopWise 构建产物：{name}", flush=True)
+            if name == "commerce-api":
+                run([MAVEN, "-q", "clean", "package", *([] if full else ["-DskipTests"])], env, folder)
+            elif name == "agent-service":
+                python = env.get("SHOPWISE_UV_PYTHON", "3.12")
+                run([binary("uv", env), "sync", "--frozen", "--python", python], env, folder)
+                # uv may have installed the requested interpreter during sync.
+                signature = build_signature(folder, patterns, toolchain())
+            else:
+                run([*npm_command(env), "ci", "--no-audit", "--no-fund"], env, folder)
+            if not artifact.is_file():
+                raise ValueError(f"{name} 构建成功后未找到产物：{artifact}")
+            temporary = stamp.with_suffix(".tmp")
+            temporary.write_text(signature, encoding="ascii")
+            temporary.replace(stamp)
+        if full and not java_only:
+            run([*npm_command(env), "run", "build"], env, ROOT / "web")
+        if runtime_jar is not None:
+            shutil.copy2(JAR, runtime_jar)
+
+
 def init(env):
     database(env)
-    run([MAVEN, "-q", "package"], env, ROOT / "commerce-api")
-    python = env.get("SHOPWISE_UV_PYTHON", "3.12")
-    run([binary("uv", env), "sync", "--frozen", "--python", python], env, ROOT / "agent-service")
-    npm = npm_command(env)
-    run([*npm, "ci", "--no-audit", "--no-fund"], env, ROOT / "web")
-    run([*npm, "run", "build"], env, ROOT / "web")
+    sync_builds(env, full=True)
 
 
 def doctor(env):
@@ -463,7 +543,7 @@ def services_for(env, runtime_jar):
     ]
 
 
-def serve(env, local, *, rebuild=False):
+def serve(env, local):
     token = uuid.uuid4().hex
     stop_file = local / f"stop-{token}"
     state = {"token": token, "phase": "starting", "services": {}}
@@ -489,14 +569,9 @@ def serve(env, local, *, rebuild=False):
                         f"ShopWise {name} 的固定端口 {env[key]} 已被占用。"
                         "请先运行 status 检查本项目实例，再确认当前监听进程。"
                     )
-        if not all(path.exists() for path in (JAR, INTERPRETER, VITE)):
-            init(env)
-        else:
-            database(env)
-            if rebuild:
-                run([MAVEN, "-q", "package", "-DskipTests"], env, ROOT / "commerce-api")
+        database(env)
         runtime_jar = local / "commerce-runtime.jar"
-        shutil.copy2(JAR, runtime_jar)
+        sync_builds(env, runtime_jar=runtime_jar, check=check)
         services = services_for(env, runtime_jar)
         group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS
                  else {"start_new_session": True})
@@ -576,7 +651,7 @@ def parser():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("action", nargs="?", default="start",
                      choices=("doctor", "init", "start", "stop", "status", "seed", "reset", "export", "import",
-                              "demo", "demo-stop", "demo-status", "accept"))
+                              "demo", "demo-stop", "demo-status", "accept", "evaluate-product"))
     cli.add_argument("archive", nargs="?", type=Path, help="export/import 的 .swdb 归档路径")
     for name in PORTS:
         cli.add_argument("--" + name + "-port", type=int)
@@ -599,6 +674,9 @@ def main():
     if args.action == "accept":
         from acceptance import accept
         return accept(args)
+    if args.action == "evaluate-product":
+        from evaluate_product import evaluate_product
+        return evaluate_product(args)
     env = environment(args)
     local = ROOT / ".local/run" / env["COMPOSE_PROJECT_NAME"]
     if args.action == "doctor":
@@ -646,11 +724,12 @@ def run_owned(args, env, local):
     if args.action == "init":
         init(env)
     elif args.action in ("start", "demo"):
-        serve(env, local, rebuild=args.action == "demo")
+        serve(env, local)
     elif args.action == "seed":
         database(env)
-        run([MAVEN, "-q", "package", "-DskipTests"], env, ROOT / "commerce-api")
-        run([binary("java", env), "-jar", JAR, "--shopwise.seed-only=true", "--server.port=0"], env)
+        runtime_jar = local / "commerce-runtime.jar"
+        sync_builds(env, java_only=True, runtime_jar=runtime_jar)
+        run([binary("java", env), "-jar", runtime_jar, "--shopwise.seed-only=true", "--server.port=0"], env)
     elif args.action == "reset":
         if not args.confirm_reset or env["SHOPWISE_DB_MODE"] != "compose":
             raise ValueError("仅 Compose 开发库支持 reset，请先停止服务并提供 --confirm-reset")

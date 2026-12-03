@@ -14,6 +14,11 @@ export interface Offer {
   referenceCny?: { amount: number; date: string };
   observedAt: string;
   available: boolean | null;
+  budgetCheck?: { status: "within" | "unknown" } | { status: "over"; overBy: number };
+  meetsFilters?: boolean;
+  merchantShop?: string | null;
+  constraintStatus?: "met" | "unmet" | "unknown";
+  constraintChecks?: { key: string; label: string; status: "met" | "unmet" | "unknown"; evidence?: string }[];
   attributes?: Record<string, string> | null;
 }
 export type OfferReference = Pick<Offer, "provider" | "variantId">;
@@ -30,25 +35,46 @@ interface CatalogResult {
   sources: Source[];
   matches?: Match[];
 }
+export type Merchant = { shop: string; name: string; checkout: boolean; binding: boolean };
+export type OrderChoice = { shop?: string; orderId?: string; variantId?: string };
+export function merchantPath(path: string, shop?: string | null) {
+  return shop ? path + (path.includes("?") ? "&" : "?") + new URLSearchParams({ shop }) : path;
+}
 export interface AssistantResult {
   text: string;
   offers: Offer[];
-  filters: { city?: string; budget?: number };
+  filters: { city?: string; budget?: number; inStock?: boolean; landed?: boolean; excludedColors?: string[] };
   degradation?: string | null;
+  modelDegradation?: string | null;
+  comparison?: boolean;
+  selectedOffers?: boolean;
   serviceAction?: "login" | "bind" | "merchant" | null;
-  orders?: { number: string; payment: string; fulfillment: string;
+  shop?: string | null;
+  shops?: Merchant[];
+  orders?: { id?: string; shop?: string; shopName?: string; number: string; payment: string; fulfillment: string;
     parcels: { carrier: string; trackingNumber: string }[] }[];
   returns?: { id: string; orderNumber: string; status: string; quantity: number; updatedAt: string;
     refundAmount: string; refundCurrency: string }[];
-  supportDraft?: { orderId: string; number: string; fulfillment: string } | null;
+  supportDraft?: { orderId: string; number: string; fulfillment: string; shop?: string; context?: string } | null;
+  returnDraft?: { orderId: string; shop: string; number: string; policy: string;
+    lines: { id: string; title: string; maxQuantity: number }[] } | null;
 }
 const sourceNames: Record<string, string> = { shopify: "Shopify", ebay: "eBay" };
 const failures: Record<string, string> = { busy: "繁忙", timeout: "查询超时", unavailable: "暂时无法连接" };
 
 export const keyOf = (o: Offer) => o.provider + "/" + o.variantId;
 export const fresh = (o: Offer, now = Date.now()) => now - Date.parse(o.observedAt) < 600000;
-export const sourceName = (provider: string) => sourceNames[provider] ?? provider;
+export const sourceName = (provider: string) => sourceNames[provider] ?? (provider.startsWith("merchant-") ? provider.slice(9) : provider);
 export const stockText = (o: Offer) => o.available === true ? "商家显示有货" : o.available === false ? "商家显示缺货" : "库存待核实";
+export function budgetText(o: Offer) {
+  switch (o.budgetCheck?.status) {
+    case "within": return "符合预算";
+    case "unknown": return "预算待核对";
+    case "over":
+      return "超出预算 ¥" + o.budgetCheck.overBy.toLocaleString("zh-CN", { maximumFractionDigits: 4 });
+    default: return "";
+  }
+}
 export function priceText(o: Offer) {
   if (o.price == null || !o.currency) return "待商家报价";
   return new Intl.NumberFormat("zh-CN", { style: "currency", currency: o.currency }).format(o.price);
@@ -85,12 +111,13 @@ export async function verifyOffer(offer: Offer) {
 
 export async function askAssistant(
   message: string, references: OfferReference[], onStatus: (text: string) => void, requestId: string,
+  choice: OrderChoice = {}, resume = false,
 ): Promise<AssistantResult> {
   const csrf = await api("/csrf");
-  const res = await fetch("/api/v1/assistant/turn", {
+  const res = await fetch(resume ? "/api/v1/assistant/resume" : "/api/v1/assistant/turn", {
     method: "POST",
     headers: { "Content-Type": "application/json", [csrf.header]: csrf.token },
-    body: JSON.stringify(references.length ? { message, references, requestId } : { message, requestId }),
+    body: resume ? undefined : JSON.stringify({ message, references, requestId, ...choice }),
   });
   if (!res.ok || !res.body) throw Error((await res.json().catch(() => null))?.message || "导购暂时无法响应");
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();

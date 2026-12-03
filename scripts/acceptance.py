@@ -220,7 +220,7 @@ class Acceptance:
             self.command("browser-install", ["node", "node_modules/@playwright/test/cli.js", "install", "chromium"],
                          cwd=self.work / "web", timeout=BUILD_TIMEOUT)
 
-    def start(self, round_number):
+    def start(self, round_number, expected_mode="offline"):
         with (self.report / f"start-{round_number}.log").open("wb") as log:
             self.child = subprocess.Popen(self.launcher("start"), cwd=self.work, env=self.env,
                                           stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
@@ -240,7 +240,7 @@ class Acceptance:
             with HTTP.open(service["health"], timeout=5) as response:
                 require(response.status == 200, f"服务健康检查失败：{service['health']}")
                 if name == "agent":
-                    require(json.load(response).get("mode") == "offline", "Agent 未进入离线模式")
+                    require(json.load(response).get("mode") == expected_mode, f"Agent 未进入 {expected_mode} 模式")
         for url in (self.base + "/api/health/ready", f"http://{HOST}:{self.ports['agent']}/health/ready"):
             with HTTP.open(url, timeout=5) as response:
                 require(response.status == 200, f"依赖未就绪：{url}")
@@ -269,9 +269,9 @@ class Acceptance:
                 f"人民币换算或汇率日期不符：{offers['adjustable'].get('referenceCny')}")
         require(self.cache() == fixture.xml, "缓存内容与首轮下载不一致")
 
-    def browser(self):
+    def browser(self, suite="acceptance.spec.ts"):
         self.command("browser", ["node", "node_modules/@playwright/test/cli.js", "test",
-                     "tests/acceptance.spec.ts", "--workers=1", "--reporter=list", "--trace=retain-on-failure",
+                     "tests/" + suite, "--workers=1", "--reporter=list", "--trace=retain-on-failure",
                      "--output", str(self.report / "browser-artifacts")],
                      cwd=self.work / "web", timeout=BROWSER_TIMEOUT)
 

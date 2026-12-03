@@ -26,9 +26,9 @@ class DiscoveryController {
         Pattern.CASE_INSENSITIVE);
 
     private final ReferenceRates rates;
-    DiscoveryController(List<CatalogProvider> sources,ReferenceRates rates) {
+    DiscoveryController(List<CatalogProvider> sources,ReferenceRates rates, com.shopwise.PartnerCatalog partners) {
         this.rates=rates;
-        for (var source : sources) { providers.put(source.name(),source); gates.put(source.name(),new Gate()); }
+        for (var source : java.util.stream.Stream.concat(sources.stream(), partners.providers().stream()).toList()) { providers.put(source.name(),source); gates.put(source.name(),new Gate()); }
     }
     @PreDestroy void stop() { pool.shutdownNow(); }
 

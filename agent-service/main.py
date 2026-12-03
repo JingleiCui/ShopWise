@@ -7,7 +7,7 @@ import re
 import time
 from contextlib import asynccontextmanager
 from threading import Lock
-from typing import Literal, TypedDict
+from typing import TypedDict
 
 import httpx
 import psycopg
@@ -130,7 +130,7 @@ async def expire_discovery(pool,saver):
         await asyncio.sleep(300)
 
 class OfferReference(BaseModel):
-    provider: Literal["shopify", "ebay"]
+    provider: str = Field(pattern=r"^(shopify|ebay|merchant-[a-z0-9][a-z0-9-]{0,62}\.myshopify\.com)$")
     variantId: str = Field(min_length=1, max_length=220)
 
 
@@ -155,8 +155,8 @@ def discovery_turn(turn: SearchTurn, request: Request, x_service_key: str = Head
         response=discovery.turn(request.app.state.discovery,turn.threadId,turn.message,request_id,references)
     finally:
         release_discovery_thread(thread)
-    LOG.info("discovery requestId=%s model=%s routing=%s outcome=%s degradation=%s tokens=%s",
-             response["requestId"],config.MODEL,response["routing"],response["status"],response["degradation"],response["tokens"])
+    LOG.info("discovery requestId=%s model=%s routing=%s outcome=%s degradation=%s modelDegradation=%s tokens=%s timings=%s sources=%s",
+             response["requestId"],config.MODEL,response["routing"],response["status"],response["degradation"],response["modelDegradation"],response["tokens"],response["timings"],response["sources"])
     return response
 
 @app.get("/health/live")

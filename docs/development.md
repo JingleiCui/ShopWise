@@ -16,7 +16,7 @@ Windows x64 在 PowerShell 使用 `./shopwise.cmd`，macOS Intel 与 Apple Silic
 | 在另一个终端查看状态 | `./shopwise.cmd status` | `./shopwise status` |
 | 停止本次启动的应用进程 | `./shopwise.cmd stop` | `./shopwise stop` |
 
-打开 <http://127.0.0.1:20173>。Java API、Agent 和 PostgreSQL 默认端口依次为 20174、18082、15439。首次 `start` 缺少构建产物时会自动执行 `init`；拉取代码或切换分支后执行 `init` 更新构建产物。Ctrl+C 或 `stop` 会关闭应用进程，保留数据库容器与数据卷。再次启动可继续使用此前的数据。单个服务失败时，查看 `.local/run/<项目名>/commerce.log`、`agent.log` 与 `web.log`。
+打开 <http://127.0.0.1:20173>。Java API、Agent 和 PostgreSQL 默认端口依次为 20174、18082、15439。首次 `start` 会准备运行依赖。拉取代码或切换分支后直接运行 `start`，启动器根据 `.local/build` 中的签名更新受影响的产物。执行 `init` 可运行完整构建和检查。Ctrl+C 或 `stop` 会关闭应用进程，保留数据库容器与数据卷。再次启动可继续使用此前的数据。单个服务失败时，查看 `.local/run/<项目名>/commerce.log`、`agent.log` 与 `web.log`。
 
 ## 本机配置
 
@@ -75,6 +75,8 @@ Windows 在 PowerShell 执行 `.\shopwise.cmd demo`，macOS 在终端执行 `./s
 `seed` 运行开发数据库迁移与幂等种子导入。`reset --confirm-reset` 清空所选 Compose 项目的数据卷，适合确定要丢弃该实例数据时使用。外部 PostgreSQL 由其管理员维护。
 
 ## 验证
+
+`GET /api/orders?pageSize=20` 返回 `items` 和 `nextCursor`，下一页请求将该值作为 `cursor` 传回。最后一页的 `nextCursor` 为 `null`。`GET /api/orders` 仍是 Agent 使用的数组接口，两个入口都按登录身份过滤。
 
 `python -m unittest discover -s scripts -p test_dev.py -v` 验证端口覆盖、中文路径、归档摘要、停止控制和外来进程隔离。GitHub Actions 的 Development environments 工作流在 Windows x64、macOS Intel 和 Apple Silicon 上分别构建服务、使用本机 PostgreSQL 执行 Java 数据库测试、验证启动/重启/停止、运行 Agent 离线评测，并将归档交给另一系统恢复。验收会在首轮导购写入真实 LangGraph 检查点，重启后复用同一浏览器会话更新预算，再验证归档能在另一系统恢复商品、检查点和 V15 表结构。云端失败时可下载服务日志定位进程。
 

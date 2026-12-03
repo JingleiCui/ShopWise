@@ -76,7 +76,13 @@ final class ProductMatch {
             case "storage capacity","capacity","存储容量" -> "storage";
             case "尺寸","尺码" -> "size";
             case "pack quantity","number of items","unit quantity","包装数量" -> "pack";
-            case "color","storage","size","pack","region","voltage","connectivity","edition" -> normalize(rawKey);
+            case "调光", "可调光" -> "dimming";
+            case "材质" -> "material";
+            case "降噪" -> "noise cancellation";
+            case "防水" -> "water resistance";
+            case "保温" -> "insulation";
+            case "color","storage","size","pack","region","voltage","connectivity","edition",
+                 "dimming","material","noise cancellation","water resistance","insulation" -> normalize(rawKey);
             default -> "";
         };
         if (!key.isEmpty() && !value.isEmpty()) attrs.merge(key,value,(a,b)->a.equals(b)?a:"?");

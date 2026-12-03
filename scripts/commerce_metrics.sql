@@ -47,6 +47,24 @@ with report_window as (
   select count(*) as tickets, count(*) filter(where status in ('ANSWERED','CLOSED')) as answered,
          count(*) filter(where status='CLOSED') as closed
   from merchant_support s, report_window w where s.created_at>=w.since
+), shop_checkout as (
+  select shop, count(*) filter (where eligible) as quotes, count(handed_off_at) as links,
+         count(paid_at) as payments
+  from merchant_checkout_attribution a, report_window w where a.created_at>=w.since
+  group by shop
+), shop_support as (
+  select shop, count(*) as tickets, count(*) filter(where status='CLOSED') as closed,
+         percentile_cont(0.5) within group (order by extract(epoch from (updated_at-created_at)))
+           filter(where status='CLOSED') as median_seconds_to_close
+  from merchant_support s, report_window w where s.created_at>=w.since
+  group by shop
+), shop_metrics as (
+  select jsonb_object_agg(shop, jsonb_build_object(
+    'quotes',coalesce(c.quotes,0), 'checkoutLinksIssued',coalesce(c.links,0),
+    'matchedPaidOrders',coalesce(c.payments,0), 'tickets',coalesce(s.tickets,0), 'closed',coalesce(s.closed,0),
+    'medianSecondsToClose',s.median_seconds_to_close
+  )) as shops
+  from shop_checkout c full join shop_support s using(shop)
 )
 select jsonb_pretty(jsonb_build_object(
   'windowStart',w.since,
@@ -55,8 +73,9 @@ select jsonb_pretty(jsonb_build_object(
       round(s.explicitly_resolved::numeric / nullif(s.replies,0),4)),
   'merchantCheckout',to_jsonb(m) || jsonb_build_object('matchedPaidPerIssuedLink',
       round(m.matched_paid_orders::numeric / nullif(m.checkout_links_issued,0),4)),
-  'merchantSupport',to_jsonb(ms)
+  'merchantSupport',to_jsonb(ms),
+  'merchantByShop',coalesce(sm.shops,'{}'::jsonb)
 ))
 from report_window w cross join demo_recommendations d cross join demo_funnel f
-cross join support s cross join repeated r cross join merchant_funnel m cross join merchant_support_counts ms;
+cross join support s cross join repeated r cross join merchant_funnel m cross join merchant_support_counts ms cross join shop_metrics sm;
 commit;

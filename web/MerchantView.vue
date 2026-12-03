@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { api, ApiError } from "./store";
+import { merchantPath, type Merchant } from "./discovery";
 import MerchantReturns from "./MerchantReturns.vue";
 import StoreHeader from "./StoreHeader.vue";
 import StoreFooter from "./StoreFooter.vue";
@@ -12,21 +13,44 @@ interface Order {id:string;name:string;financial_status:string;fulfillment_statu
 const bound=ref(false), enabled=ref(false), signedIn=ref(false), busy=ref(false), error=ref(""), shopError=ref("");
 const orderState:Record<string,string>={paid:"已付款",pending:"待付款",refunded:"已退款",partially_refunded:"部分退款",fulfilled:"已发货",partial:"部分发货",restocked:"已补库存",voided:"已取消"};
 const username=ref(""), password=ref(""), quantities=ref<Record<string,number>>({});
-interface Ticket {id:string;status:string;reason:string;reply?:string}
+interface Ticket {id:string;status:string;reason:string;reply?:string;context?:string}
+const shops = ref<Merchant[]>([]);
+const returnsPaused = ref(false);
+const selectedShop = ref(new URLSearchParams(location.hash.split("?")[1]).get("shop") ?? "");
+const merchantUrl = (path: string) => merchantPath("/v1/merchant" + path, selectedShop.value);
 const products=ref<Product[]>([]), orders=ref<Order[]>([]), quote=ref<Quote>();
 const staff=ref(false), tickets=ref<Ticket[]>([]), reasons=ref<Record<string,string>>({}), replies=ref<Record<string,string>>({});
 function price(amount:string,currency:string) {
   if (!amount || !currency) return "待商家确认";
   return new Intl.NumberFormat("zh-CN",{style:"currency",currency}).format(Number(amount));
 }
+async function loadShops() {
+  const path = staff.value ? "/v1/merchant/staff/shops" : "/v1/discovery/merchants";
+  shops.value = await api(path);
+  if (!shops.value.some(shop => shop.shop === selectedShop.value)) selectedShop.value = shops.value[0]?.shop ?? "";
+}
+async function changeShop() {
+  tickets.value = []; orders.value = []; products.value = []; quote.value = undefined;
+  bound.value = false; enabled.value = false;
+  reasons.value = {}; replies.value = {}; quantities.value = {};
+  pendingQuote = undefined;
+  await update();
+}
 async function update() {
-  if (staff.value) { tickets.value=await api("/v1/merchant/staff/support"); return; }
-  const status=await api("/v1/merchant/binding");
+  if (staff.value) {
+    if (!selectedShop.value) return;
+    const [queue, settings] = await Promise.all([
+      api(merchantUrl("/staff/support")), api(merchantUrl("/staff/controls")),
+    ]);
+    tickets.value = queue; returnsPaused.value = settings.returnsPaused;
+    return;
+  }
+  const status=await api(merchantUrl("/binding"));
   enabled.value=status.enabled; bound.value=status.bound; shopError.value="";
   if (bound.value) {
-    orders.value=await api("/v1/merchant/orders");
-    tickets.value=await api("/v1/merchant/support");
-    try { products.value=await api("/v1/merchant/products"); }
+    orders.value=await api(merchantUrl("/orders"));
+    tickets.value=await api(merchantUrl("/support"));
+    try { products.value=await api(merchantUrl("/products")); }
     catch (e) { shopError.value=(e as Error).message; }
   }
 }
@@ -36,16 +60,16 @@ async function run(action:()=>Promise<void>) {
   try { await action(); } catch(e) {error.value=(e as Error).message;} finally {busy.value=false;}
 }
 onMounted(async ()=>{
-  try { const me=await api("/me"); staff.value=me.role==="STAFF"; signedIn.value=true; await update(); }
+  try { const me=await api("/me"); staff.value=me.role==="STAFF"; signedIn.value=true; await loadShops(); await update(); }
   catch(e) { if (signedIn.value) error.value=(e as Error).message; }
 });
 async function login() {
   const me=await api("/login","POST",{username:username.value,password:password.value});
   staff.value=me.role==="STAFF";
-  password.value=""; signedIn.value=true; await update();
+  password.value=""; signedIn.value=true; await loadShops(); await update();
 }
 async function bind() {
-  const result=await api("/v1/merchant/binding/start","POST",{}); location.assign(result.authorizationUrl);
+  const result=await api(merchantUrl("/binding/start"),"POST",{}); location.assign(result.authorizationUrl);
 }
 let pendingQuote: { id:string; payload:string } | undefined;
 async function preview() {
@@ -55,7 +79,7 @@ async function preview() {
   const payload=JSON.stringify(items);
   if (pendingQuote?.payload!==payload) pendingQuote={id:crypto.randomUUID(),payload};
   try {
-    quote.value=await api("/v1/merchant/checkout","POST",{requestId:pendingQuote.id,items});
+    quote.value=await api(merchantUrl("/checkout"),"POST",{requestId:pendingQuote.id,items});
   } catch (failure) {
     if (failure instanceof ApiError && [410, 422].includes(failure.status)) {
       pendingQuote=undefined;
@@ -67,7 +91,7 @@ async function preview() {
 async function checkout() {
   if (!quote.value) return;
   try {
-    const {checkoutUrl}=await api("/v1/merchant/checkout/"+quote.value.id+"/confirm","POST",{});
+    const {checkoutUrl}=await api(merchantUrl("/checkout/"+quote.value.id+"/confirm"),"POST",{});
     location.assign(checkoutUrl);
   } catch (failure) {
     if (failure instanceof ApiError && failure.status===409) {
@@ -79,12 +103,16 @@ async function checkout() {
   }
 }
 async function ask(order:Order) {
-  await api("/v1/merchant/support","POST",{requestId:crypto.randomUUID(),orderId:order.id,reason:reasons.value[order.id]});
+  await api(merchantUrl("/support"),"POST",{requestId:crypto.randomUUID(),orderId:order.id,reason:reasons.value[order.id]});
   reasons.value[order.id]=""; await update();
 }
 async function answer(ticket:Ticket,close:boolean) {
-  await api("/v1/merchant/staff/support/"+ticket.id,"POST",{message:replies.value[ticket.id],close});
+  await api(merchantUrl("/staff/support/"+ticket.id),"POST",{message:replies.value[ticket.id],close});
   await update();
+}
+async function toggleReturns() {
+  const settings = await api(merchantUrl("/staff/controls"), "POST", { returnsPaused: !returnsPaused.value });
+  returnsPaused.value = settings.returnsPaused;
 }
 function goToSection(id: string) {
   const heading = document.getElementById(id);
@@ -100,6 +128,12 @@ function goToSection(id: string) {
         <h1>合作店订单</h1>
         <p>查询合作店订单、配送进度和售后记录。</p>
       </div>
+      <label v-if="signedIn && shops.length > 1">
+        {{ staff ? "客服所属商家" : "合作商家" }}
+        <select v-model="selectedShop" :disabled="busy" @change="run(changeShop)">
+          <option v-for="shop in shops" :key="shop.shop" :value="shop.shop">{{ shop.name }}</option>
+        </select>
+      </label>
       <p v-if="error" class="order-feedback" role="alert">{{error}}</p>
       <section v-if="!signedIn" class="order-entry" aria-labelledby="merchant-login">
         <h2 id="merchant-login">登录账户</h2>
@@ -117,15 +151,18 @@ function goToSection(id: string) {
       </nav>
       <div class="order-content"><section><h2 id="order-support" tabindex="-1">店铺客服工单</h2>
       <button @click="run(update)" :disabled="busy">刷新工单</button>
+      <button v-if="selectedShop" @click="run(toggleReturns)" :disabled="busy">
+        {{ returnsPaused ? "恢复在线退货申请" : "改由人工接收退货" }}
+      </button>
       <p v-if="!tickets.length">暂无工单。</p>
-      <article v-for="t in tickets" :key="t.id"><h3>{{t.reason}}</h3><p>{{t.reply}}</p>
+      <article v-for="t in tickets" :key="t.id"><h3>{{t.reason}}</h3><p v-if="t.context">{{t.context}}</p><p>{{t.reply}}</p>
         <template v-if="t.status!=='CLOSED'">
           <label>回复<input v-model="replies[t.id]" maxlength="1200"/></label>
           <button :disabled="busy || !replies[t.id]?.trim()" @click="run(()=>answer(t,false))">发送回复</button>
           <button :disabled="busy || !replies[t.id]?.trim()" @click="run(()=>answer(t,true))">确认回复并关闭</button>
         </template><p v-else>已关闭</p>
       </article>
-      </section><MerchantReturns :orders="[]" staff />
+      </section><MerchantReturns v-if="selectedShop" :key="selectedShop" :orders="[]" :shop="selectedShop" staff />
       </div>
     </div>
     <section v-else-if="!bound" class="order-entry" aria-labelledby="merchant-binding">
@@ -168,7 +205,7 @@ function goToSection(id: string) {
           <button class="dark" :disabled="busy" @click="run(checkout)">确认并到商家结账</button>
         </div>
       </section>
-      <MerchantReturns :orders="orders" :staff="false" />
+      <MerchantReturns :key="selectedShop" :shop="selectedShop" :orders="orders" :staff="false" />
       <section v-if="tickets.length"><h2 id="merchant-support" tabindex="-1">客服进度</h2>
         <article v-for="t in tickets" :key="t.id">
           <h3>{{t.reason}}</h3><p>{{t.status==='OPEN'?'待商家处理':t.status==='CLOSED'?'已关闭':'商家已回复'}}</p>

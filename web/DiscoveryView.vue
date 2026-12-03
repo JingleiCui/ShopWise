@@ -6,8 +6,8 @@ import DiscoveryPhoto from "./DiscoveryPhoto.vue";
 import StoreHeader from "./StoreHeader.vue";
 import StoreFooter from "./StoreFooter.vue";
 import {
-  askAssistant, fresh, keyOf, priceText, referenceText, searchCatalog, sourceName, stockText, verifyOffer,
-  type AssistantResult, type Offer,
+  askAssistant, budgetText, fresh, keyOf, merchantPath, priceText, referenceText, searchCatalog, sourceName, stockText, verifyOffer,
+  type AssistantResult, type Offer, type OrderChoice,
 } from "./discovery";
 
 const photoSource = "https://commons.wikimedia.org/wiki/File:Type_1227_desk_lamp,_Anglepoise,_designed_by_George_Carwardine,_manufactured_by_Herbert_Terry_and_Sons,_1935_-_Design_Museum,_Kensington_-_London_-_DSC01571.jpg";
@@ -184,7 +184,7 @@ async function recheck() {
   }
 }
 
-interface Message { question: string; requestId: string; result?: AssistantResult; error?: string }
+interface Message { question: string; requestId: string; choice?: OrderChoice; result?: AssistantResult; error?: string }
 const assistantOpen = ref(false);
 const assistantInput = ref<HTMLTextAreaElement>();
 const assistantTrigger = ref<HTMLElement>();
@@ -198,8 +198,21 @@ const identityBusy = ref(false);
 const identityError = ref("");
 const supportReason = ref("");
 const supportReceipt = ref("");
+const returnReceipt = ref("");
+const returnForm = ref({ lineId: "", quantity: 1, reason: "" });
+const bindingShop = ref("");
+const orderChoice = ref<OrderChoice>({});
+let returnRequest: { body: string; id: string } | undefined;
 let supportRequest: { body: string; id: string } | undefined;
 const latestMessage = computed(() => thread.value[thread.value.length - 1]);
+function offerGroups(result: AssistantResult) {
+  if (result.comparison || result.selectedOffers) return [{ label: "", offers: result.offers }];
+  return [
+    { label: "", offers: result.offers.filter(offer => offer.constraintStatus !== "unknown") },
+    { label: "待商家核实", offers: result.offers.filter(offer => offer.constraintStatus === "unknown") },
+  ].filter(group => group.offers.length);
+}
+
 const lastResult = computed(() => latestMessage.value?.result);
 let assistantOrigin: HTMLElement | null = null;
 async function openAssistant(offers: Offer[] = []) {
@@ -215,14 +228,19 @@ async function closeAssistant() {
   await nextTick();
   (assistantOrigin?.isConnected ? assistantOrigin : assistantTrigger.value)?.focus({ preventScroll: true });
 }
-async function ask(text = question.value, requestId: string = crypto.randomUUID()) {
+async function ask(text = question.value, requestId: string = crypto.randomUUID(),
+                   choice: OrderChoice = orderChoice.value, resume = false) {
   const input = text.trim();
   if (!input || thinking.value || (identityBusy.value && supportRequest)) return;
+  if (choice === orderChoice.value && /最近|我的订单|订单号|#|刚买/.test(input)) choice = { shop: choice.shop, variantId: choice.variantId };
   supportReason.value = "";
   supportReceipt.value = "";
   supportRequest = undefined;
+  returnReceipt.value = "";
+  returnRequest = undefined;
+  returnForm.value = { lineId: "", quantity: 1, reason: "" };
   const references = assistantContext.value.map(({ provider, variantId }) => ({ provider, variantId }));
-  const last = ref<Message>({ question: input, requestId });
+  const last = ref<Message>({ question: input, requestId, choice });
   thread.value.push(last.value);
   question.value = "";
   thinking.value = true;
@@ -230,7 +248,10 @@ async function ask(text = question.value, requestId: string = crypto.randomUUID(
   try {
     const result = await askAssistant(input, references, status => {
       progress.value = status;
-    }, requestId);
+    }, requestId, choice, resume);
+    bindingShop.value = result.shop ?? "";
+
+    if (result.returnDraft?.lines.length === 1) returnForm.value.lineId = result.returnDraft.lines[0].id;
     if (result.serviceAction === "login" || result.serviceAction === "bind") {
       thread.value = thread.value.filter(item => !item.result?.orders);
     }
@@ -246,13 +267,13 @@ async function submitSupport() {
   const draft = lastResult.value?.supportDraft;
   const reason = supportReason.value.trim();
   if (!draft || !reason || identityBusy.value || thinking.value) return;
-  const payload = { orderId: draft.orderId, reason: reason + "\n已核对订单履约状态：" + draft.fulfillment };
+  const payload = { orderId: draft.orderId, reason };
   const body = JSON.stringify(payload);
   if (body !== supportRequest?.body) supportRequest = { body, id: crypto.randomUUID() };
   identityBusy.value = true;
   identityError.value = "";
   try {
-    const receipt = await api("/v1/merchant/support", "POST", { ...payload, requestId: supportRequest.id });
+    const receipt = await api(merchantPath("/v1/merchant/support", draft.shop), "POST", { ...payload, requestId: supportRequest.id });
     supportReceipt.value = receipt.id;
   } catch (error) {
     identityError.value = (error as Error).message;
@@ -260,15 +281,63 @@ async function submitSupport() {
     identityBusy.value = false;
   }
 }
+function rememberPurchase(offer: Offer) {
+  if (offer.merchantShop) {
+    orderChoice.value = { shop: offer.merchantShop, variantId: offer.variantId };
+    sessionStorage.setItem("shopwise-purchase-shop", offer.merchantShop);
+    sessionStorage.setItem("shopwise-purchase-variant", offer.variantId);
+  } else {
+    orderChoice.value = {};
+    sessionStorage.removeItem("shopwise-purchase-shop");
+    sessionStorage.removeItem("shopwise-purchase-variant");
+  }
+}
+
+function askAllOrders() {
+  orderChoice.value = {};
+  void ask("查我的订单");
+}
+
+function chooseOrder(order: NonNullable<AssistantResult["orders"]>[number], original: string) {
+  if (!order.shop || !order.id) {
+    void ask("查订单 #" + order.number.replace(/^#/, ""));
+    return;
+  }
+  orderChoice.value = { shop: order.shop, orderId: order.id };
+  void ask(original, crypto.randomUUID(), orderChoice.value);
+}
+
+async function submitReturn() {
+  const draft = lastResult.value?.returnDraft;
+  const line = draft?.lines.find(item => item.id === returnForm.value.lineId);
+  const { quantity, reason } = returnForm.value;
+  if (identityBusy.value || thinking.value || !draft || !line || !reason.trim()
+    || !Number.isInteger(quantity) || quantity < 1 || quantity > line.maxQuantity) return;
+  const data = { orderId: draft.orderId, lineId: line.id, quantity, reason };
+  const body = JSON.stringify(data);
+  if (returnRequest?.body !== body) returnRequest = { body, id: crypto.randomUUID() };
+  identityBusy.value = true;
+  identityError.value = "";
+  try {
+    const receipt = await api(merchantPath("/v1/merchant/returns", draft.shop), "POST",
+      { ...data, requestId: returnRequest.id });
+    returnReceipt.value = receipt.id;
+  } catch (error) {
+    identityError.value = (error as Error).message;
+  } finally {
+    identityBusy.value = false;
+  }
+}
+
 async function signIn() {
   if (identityBusy.value || thinking.value) return;
   identityBusy.value = true;
   identityError.value = "";
-  const retry = latestMessage.value?.question;
+  const retry = latestMessage.value;
   try {
     await api("/login", "POST", credentials.value);
     thread.value = thread.value.filter(item => !item.result?.orders || item.result.serviceAction === "login");
-    if (retry) await ask(retry);
+    if (retry) await ask(retry.question, crypto.randomUUID(), retry.choice);
   } catch (error) {
     identityError.value = (error as Error).message;
   } finally {
@@ -281,7 +350,7 @@ async function bindFromAssistant() {
   identityBusy.value = true;
   identityError.value = "";
   try {
-    const result = await api("/v1/merchant/binding/start?resume=assistant", "POST", {});
+    const result = await api(merchantPath("/v1/merchant/binding/start?resume=assistant", bindingShop.value), "POST", {});
     location.assign(result.authorizationUrl);
   } catch (error) {
     identityError.value = (error as Error).message;
@@ -289,8 +358,12 @@ async function bindFromAssistant() {
   }
 }
 onMounted(() => {
+  const purchaseShop = sessionStorage.getItem("shopwise-purchase-shop");
+  if (purchaseShop) orderChoice.value = { shop: purchaseShop, variantId: sessionStorage.getItem("shopwise-purchase-variant") ?? undefined };
   if (new URLSearchParams(location.hash.split("?")[1]).get("assistant") === "1") {
-    void openAssistant().then(() => ask("查我的订单"));
+    const cleanUrl = location.pathname + location.search + "#/discover";
+    history.replaceState(history.state, "", cleanUrl);
+    void openAssistant().then(() => ask("继续刚才的商家查询", crypto.randomUUID(), {}, true));
   }
 });
 </script>
@@ -368,7 +441,7 @@ onMounted(() => {
                   <DiscoveryPhoto :src="offer.imageUrl" :title="offer.title" />
                 </button>
                 <div class="product-body">
-                  <p class="product-source">{{ offer.source }} · {{ sourceName(offer.provider) }}</p>
+                  <p class="product-source">{{ offer.source }} · {{ offer.merchantShop ? "支持订单客服" : "由商家提供售后" }}</p>
                   <h3>{{ offer.title }}</h3>
                   <p class="product-variant">{{ offer.variant || stockText(offer) }}</p>
                   <div class="product-quote">
@@ -446,7 +519,7 @@ onMounted(() => {
               </div>
               <p>{{ fresh(detailOffer, now) ? stockText(detailOffer) : "报价已过期" }} · 运费和进口税费待商家确认</p>
               <div class="detail-actions">
-                <a v-if="purchaseUrl" class="sw-button primary" :href="purchaseUrl" target="_blank" rel="noopener noreferrer">
+                <a v-if="purchaseUrl" class="sw-button primary" :href="purchaseUrl" target="_blank" rel="noopener noreferrer" @click="rememberPurchase(detailOffer)">
                   去 {{ detailOffer.source }} 购买 <ArrowUpRight :size="17" />
                 </a>
                 <button v-else class="sw-button primary" type="button" :disabled="checking" @click="recheck">
@@ -496,7 +569,7 @@ onMounted(() => {
           <button class="market-action text-action compact" type="button" @click="assistantContext = []">清除商品引用</button>
         </div>
         <div v-else class="assistant-suggestions">
-          <button class="market-action secondary compact" type="button" :disabled="thinking" @click="ask('查我的订单')">我的订单</button>
+          <button class="market-action secondary compact" type="button" :disabled="thinking" @click="askAllOrders()">我的订单</button>
           <button class="market-action secondary compact" type="button" :disabled="thinking" @click="ask('查物流')">查物流</button>
           <button class="market-action secondary compact" type="button" :disabled="thinking" @click="ask('查售后进度')">售后进度</button>
           <button class="market-action secondary compact" type="button" :disabled="thinking" @click="ask('转人工客服')">转人工</button>
@@ -505,35 +578,47 @@ onMounted(() => {
           <article v-for="(message, index) in thread" :key="index">
             <p class="question-bubble">{{ message.question }}</p>
             <p v-if="message.error" class="market-notice" role="alert">{{ message.error }}
-              <button type="button" :disabled="thinking" @click="ask(message.question, message.requestId)">重试</button></p>
+              <button type="button" :disabled="thinking" @click="ask(message.question, message.requestId, message.choice)">重试</button></p>
             <template v-if="message.result">
               <p class="answer-bubble">{{ message.result.text }}</p>
               <p v-if="message.result.filters.city || message.result.filters.budget != null" class="assistant-hint">
                 {{ message.result.filters.city ? "收货地 " + message.result.filters.city : "" }}
-                {{ message.result.filters.budget == null ? "" : " · 商品价预算 ¥" + message.result.filters.budget }}
+                {{ message.result.filters.budget == null ? "" : " · " + (message.result.filters.landed ? "到手价预算" : "商品价预算") + " ¥" + message.result.filters.budget }}
               </p>
-              <p v-if="message.result.degradation?.startsWith('model_')" class="assistant-hint">当前使用基础筛选，也可直接搜索商品。</p>
-              <ul class="assistant-offers">
-                <li v-for="offer in message.result.offers" :key="keyOf(offer)">
-                  <button type="button" @click="showDetail(offer)"><span>{{ offer.title }}</span><strong>{{ priceText(offer) }}</strong></button>
-                </li>
-              </ul>
-              <section v-for="order in message.result.orders" :key="order.number" class="assistant-service-card">
-                <h3>订单 {{ order.number }}</h3>
+              <p v-if="message.result.modelDegradation || message.result.degradation?.startsWith('model_')" class="assistant-hint">当前使用基础筛选，也可直接搜索商品。</p>
+              <div v-for="group in offerGroups(message.result)" :key="group.label">
+                <p v-if="group.label" class="assistant-hint offer-group-heading">{{ group.label }}</p>
+                <ul class="assistant-offers">
+                  <li v-for="offer in group.offers" :key="keyOf(offer)">
+                    <button type="button" @click="showDetail(offer)"><span>{{ offer.title }}</span><strong>{{ priceText(offer) }}</strong></button>
+                    <p class="assistant-hint">{{ offer.source }} · {{ offer.merchantShop ? "支持订单客服" : "由商家提供售后" }}</p>
+                    <ul v-if="offer.constraintChecks?.length" class="assistant-checks" aria-label="商品条件核对">
+                      <li v-for="check in offer.constraintChecks" :key="check.key">
+                        {{ check.label }} {{ {met: "符合", unmet: "不符合", unknown: "待核对"}[check.status] }}{{ check.evidence ? " · " + check.evidence : "" }}
+                      </li>
+                    </ul>
+                    <p v-if="offer.budgetCheck || (message.result.filters.inStock && offer.meetsFilters === false)" class="assistant-hint">
+                      {{ [budgetText(offer), message.result.filters.inStock && offer.available !== true ? stockText(offer) : ""].filter(Boolean).join(" · ") }}
+                    </p>
+                  </li>
+                </ul>
+              </div>
+              <section v-for="order in message.result.orders" :key="(order.shop || '') + order.number" class="assistant-service-card">
+                <h3>{{ order.shopName }} 订单 {{ order.number }}</h3>
                 <p>{{ order.payment }} · {{ order.fulfillment }}</p>
                 <p v-for="parcel in order.parcels" :key="parcel.trackingNumber">
                   {{ parcel.carrier || "承运商待商家提供" }} · {{ parcel.trackingNumber }}
                 </p>
-                <button v-if="message.result.orders!.length > 1 && /^#?[A-Za-z0-9-]*\d[A-Za-z0-9-]*$/.test(order.number)"
+                <button v-if="message.result.orders!.length > 1"
                   class="market-action text-action compact" :disabled="thinking"
-                  @click="ask('查订单 #' + order.number.replace(/^#/, ''))">查询这笔订单</button>
+                  @click="chooseOrder(order, message.question)">查询这笔订单</button>
               </section>
               <section v-for="item in message.result.returns" :key="item.id" class="assistant-service-card">
                 <h3>订单 {{ item.orderNumber }} · {{ item.status }}</h3>
                 <p>申请编号 {{ item.id }} · {{ item.quantity }} 件</p>
                 <p v-if="item.refundAmount && item.refundCurrency">退款 {{ item.refundCurrency }} {{ item.refundAmount }}</p>
               </section>
-              <a v-if="message.result.serviceAction === 'merchant'" href="#/merchant" class="market-action text-action compact">
+              <a v-if="message.result.serviceAction === 'merchant'" :href="merchantPath('#/merchant', message.result.shop)" class="market-action text-action compact">
                 打开合作店订单
               </a>
             </template>
@@ -545,15 +630,38 @@ onMounted(() => {
           <label>密码<input v-model="credentials.password" type="password" autocomplete="current-password" required /></label>
           <button type="submit" class="market-action primary" :disabled="identityBusy || thinking">登录并继续查询</button>
         </form>
+        <label v-if="lastResult?.serviceAction === 'bind' && (lastResult.shops?.length ?? 0) > 1">
+          订单所属商家
+          <select v-model="bindingShop">
+            <option disabled value="">选择商家</option>
+            <option v-for="shop in lastResult.shops" :key="shop.shop" :value="shop.shop">{{ shop.name }}</option>
+          </select>
+        </label>
         <button v-if="lastResult?.serviceAction === 'bind'" type="button" class="market-action primary"
-          :disabled="identityBusy" @click="bindFromAssistant">绑定 Shopify 买家账号</button>
+          :disabled="identityBusy || !bindingShop" @click="bindFromAssistant">绑定 Shopify 买家账号</button>
         <form v-if="lastResult?.supportDraft && !supportReceipt" class="assistant-auth" @submit.prevent="submitSupport">
           <label>订单 {{ lastResult.supportDraft.number }} 的问题说明
             <input v-model="supportReason" maxlength="700" required />
           </label>
-          <small>工单将附上已核对的订单履约状态。</small>
+          <small>{{ lastResult.supportDraft.context || "工单将附上已核对的订单信息。" }}</small>
           <button class="market-action primary" :disabled="identityBusy || thinking || !supportReason.trim()">提交客服工单</button>
         </form>
+        <form v-if="lastResult?.returnDraft && !returnReceipt" class="assistant-auth" @submit.prevent="submitReturn">
+          <p v-if="lastResult.returnDraft.policy">{{ lastResult.returnDraft.policy }}</p>
+          <label>退货商品
+            <select v-model="returnForm.lineId" required @change="returnForm.quantity = 1">
+              <option disabled value="">请选择商品</option>
+              <option v-for="line in lastResult.returnDraft.lines" :key="line.id" :value="line.id">{{ line.title }} · 可退 {{ line.maxQuantity }} 件</option>
+            </select>
+          </label>
+          <label>退货数量
+            <input v-model.number="returnForm.quantity" type="number" min="1" required
+              :max="lastResult.returnDraft.lines.find(line => line.id === returnForm.lineId)?.maxQuantity ?? 1" />
+          </label>
+          <label>退货原因<input v-model="returnForm.reason" maxlength="800" required /></label>
+          <button class="market-action primary" :disabled="identityBusy || thinking">确认提交退货申请</button>
+        </form>
+        <p v-if="returnReceipt" role="status" class="market-notice">退货申请已提交 · {{ returnReceipt }}</p>
         <p v-if="supportReceipt" role="status" class="market-notice">工单已提交 · {{ supportReceipt }}</p>
         <p v-if="identityError" role="alert" class="market-notice">{{ identityError }}</p>
         <form class="assistant-form" @submit.prevent="ask()">

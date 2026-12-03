@@ -16,6 +16,7 @@ test("buyer reviews the quote before full checkout navigation",async({page})=>{
     }
     const data:Record<string,unknown>={
       "/api/me":{username:"pilot",role:"BUYER"},
+      "/api/v1/discovery/merchants":[{shop:"fixture.myshopify.com",name:"样例商家",checkout:true,binding:true}],
       "/api/csrf":{header:"X-CSRF-TOKEN",token:"fixture"},
       "/api/v1/merchant/binding":{enabled:true,bound:true},
       "/api/v1/merchant/orders":[],

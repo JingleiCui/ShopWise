@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { api } from "./store";
+import { merchantPath } from "./discovery";
 
 type Line = { id:string; title:string; quantity:number };
 type Order = { id:string; name:string; returnableLines?:Line[] };
 type Return = { id:string; orderId:string; lineId:string; quantity:number; reason:string; status:string;
   staffNote?:string; refundAmount?:number; refundCurrency?:string };
-const props=defineProps<{ orders:Order[]; staff:boolean }>();
+const props=defineProps<{ orders:Order[]; staff:boolean; shop?:string }>();
 const statuses:Record<string,string>={REQUESTED:"待审核",APPROVED:"已批准，待商家收货",DECLINED:"未批准",
   RECEIVED:"已收货，待核对退款",REFUNDED:"退款已核实"};
 const rows=ref<Return[]>([]), orderId=ref(""), lineId=ref(""), quantity=ref(1), reason=ref("");
@@ -15,7 +16,7 @@ const pending=ref<{ id:string; body:string }>();
 const busy=ref(false), error=ref("");
 const buyerPath="/v1/merchant/returns", staffPath="/v1/merchant/staff/returns";
 
-async function refresh() { rows.value=await api(props.staff?staffPath:buyerPath); }
+async function refresh() { rows.value=await api(merchantPath(props.staff?staffPath:buyerPath, props.shop)); }
 async function run(action:()=>Promise<void>) {
   if (busy.value) return;
   busy.value=true; error.value="";
@@ -25,12 +26,12 @@ async function submit() {
   const data={orderId:orderId.value,lineId:lineId.value,quantity:quantity.value,reason:reason.value};
   const body=JSON.stringify(data);
   if (pending.value?.body!==body) pending.value={id:crypto.randomUUID(),body};
-  await api(buyerPath,"POST",{...data,requestId:pending.value.id});
+  await api(merchantPath(buyerPath, props.shop),"POST",{...data,requestId:pending.value.id});
   pending.value=undefined; reason.value=""; quantity.value=1;
   await refresh();
 }
 async function decide(row:Return,action:string) {
-  await api(staffPath+"/"+row.id+"/"+action,"POST",{note:notes.value[row.id]?.trim()||null,
+  await api(merchantPath(staffPath+"/"+row.id+"/"+action, props.shop),"POST",{note:notes.value[row.id]?.trim()||null,
     refundId:receipts.value[row.id]?.trim()||null});
   await refresh();
 }

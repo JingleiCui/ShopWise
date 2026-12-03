@@ -9,7 +9,7 @@ import java.util.Map;
 public record Offer(String provider, String productId, String variantId, String title, String variant,
                     String source, String url, String currency, Long amountMinor, String destination,
                     Boolean available, Instant observedAt, String condition, String gtin,
-                    ReferenceRates.Reference referenceCny, String brand, String mpn, Map<String,String> attributes, String imageUrl) {
+                    ReferenceRates.Reference referenceCny, String brand, String mpn, Map<String,String> attributes, String imageUrl, String merchantShop, String returnPolicy) {
     public Offer(String provider, String productId, String variantId, String title, String variant,
                  String source, String url, String currency, Long amountMinor, String destination,
                  Boolean available, Instant observedAt, String condition, String gtin,
@@ -17,9 +17,17 @@ public record Offer(String provider, String productId, String variantId, String 
         this(provider, productId, variantId, title, variant, source, url, currency, amountMinor, destination,
             available, observedAt, condition, gtin, referenceCny, brand, mpn, attributes, null);
     }
+    public Offer(String provider, String productId, String variantId, String title, String variant,
+                 String source, String url, String currency, Long amountMinor, String destination,
+                 Boolean available, Instant observedAt, String condition, String gtin,
+                 ReferenceRates.Reference referenceCny, String brand, String mpn, Map<String,String> attributes,
+                 String imageUrl) {
+        this(provider, productId, variantId, title, variant, source, url, currency, amountMinor, destination,
+            available, observedAt, condition, gtin, referenceCny, brand, mpn, attributes, imageUrl, null, null);
+    }
     Offer withReference(ReferenceRates.Reference reference) {
         return new Offer(provider,productId,variantId,title,variant,source,url,currency,amountMinor,destination,available,
-            observedAt,condition,gtin,reference,brand,mpn,attributes,imageUrl);
+            observedAt,condition,gtin,reference,brand,mpn,attributes,imageUrl,merchantShop,returnPolicy);
     }
     @com.fasterxml.jackson.annotation.JsonProperty("price")
     public BigDecimal price() {
@@ -30,12 +38,18 @@ public record Offer(String provider, String productId, String variantId, String 
         } catch (IllegalArgumentException ignored) { return null; }
     }
 
-    static String imageUrl(String raw) {
+    public static Map<String, String> normalizedAttributes(Map<String, String> raw) {
+        var fields = new java.util.LinkedHashMap<String, String>();
+        raw.forEach((key, value) -> ProductMatch.attribute(fields, key, value));
+        return Map.copyOf(fields);
+    }
+
+    public static String imageUrl(String raw) {
         String url = merchantUrl(raw);
         return url.isEmpty() ? null : url;
     }
 
-    static String merchantUrl(String raw) {
+    public static String merchantUrl(String raw) {
         try {
             URI uri = URI.create(raw);
             if ("https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null) return raw;

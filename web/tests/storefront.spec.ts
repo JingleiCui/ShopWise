@@ -15,6 +15,67 @@ async function login(page: import("@playwright/test").Page, account: "buyer" | "
   await expect(page.getByRole("button", { name: account, exact: true })).toBeVisible();
 }
 
+test("buyer chat polling only requests its conversation", async ({ page }) => {
+  test.skip(!base, "Requires the running ShopWise demo");
+  await page.clock.install();
+  await login(page, "buyer");
+  const reads: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "GET" && ["/api/chat", "/api/orders", "/api/cart", "/api/returns"].includes(path)) {
+      reads.push(path);
+    }
+  });
+  const opened = page.waitForResponse(response => new URL(response.url()).pathname === "/api/chat");
+  await page.getByRole("button", { name: "客户服务", exact: true }).click();
+  expect((await opened).ok()).toBeTruthy();
+  const polled = page.waitForResponse(response => new URL(response.url()).pathname === "/api/chat");
+  await page.clock.runFor(8500);
+  expect((await polled).ok()).toBeTruthy();
+  expect(reads.length).toBeGreaterThanOrEqual(2);
+  expect([...new Set(reads)]).toEqual(["/api/chat"]);
+});
+
+test("order history follows the cursor and ignores a late refresh of the previous page", async ({ page }) => {
+  test.skip(!base, "Requires the running ShopWise demo");
+  await page.clock.install();
+  await login(page, "buyer");
+  let firstPageRequests = 0;
+  let releaseRefresh!: () => void;
+  const refreshCanFinish = new Promise<void>(resolve => { releaseRefresh = resolve; });
+  let refreshStarted!: () => void;
+  const waitingForRefresh = new Promise<void>(resolve => { refreshStarted = resolve; });
+  await page.route(url => url.pathname === "/api/orders" && url.searchParams.get("pageSize") === "20", async route => {
+    const cursor = new URL(route.request().url()).searchParams.get("cursor");
+    const held = !cursor && ++firstPageRequests === 2;
+    if (held) {
+      refreshStarted();
+      await refreshCanFinish;
+    }
+    expect(cursor === null || cursor === "page-two").toBeTruthy();
+    await route.fulfill({ json: {
+      items: [{ id: cursor ? "第 2 页订单" : held ? "旧响应" : "第 1 页订单", status: "COMPLETED",
+        lines: [], events: [], subtotal: 20, shipping: 0, total: 20 }],
+      nextCursor: cursor ? null : "page-two",
+    } });
+  });
+  await page.getByRole("button", { name: /查看订单进度/ }).click();
+  const orders = page.getByRole("dialog", { name: "我的订单" });
+  await expect(orders.getByText("订单 第 1 页订单")).toBeVisible();
+  await page.clock.runFor(8500);
+  await waitingForRefresh;
+  await orders.getByRole("button", { name: "下一页", exact: true }).click();
+  await expect(orders.getByText("订单 第 2 页订单")).toBeVisible();
+  const late = page.waitForResponse(response => new URL(response.url()).search === "?pageSize=20");
+  releaseRefresh();
+  await (await late).finished();
+  await expect(orders.getByText("订单 第 2 页订单")).toBeVisible();
+  await expect(orders.getByText("订单 旧响应")).toHaveCount(0);
+  await expect(orders.getByRole("button", { name: "下一页", exact: true })).toBeDisabled();
+  await orders.getByRole("button", { name: "上一页", exact: true }).click();
+  await expect(orders.getByText("订单 第 1 页订单")).toBeVisible();
+});
+
 test("a homepage request survives login and private order context stays with its buyer", async ({ page, browser }) => {
   test.skip(!base, "Requires the running ShopWise demo");
   await page.goto(base!);

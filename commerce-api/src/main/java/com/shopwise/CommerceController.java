@@ -51,9 +51,15 @@ class CommerceController {
     return commerce.confirm(auth.getName(), id);
   }
 
-  @GetMapping("/orders")
+  @GetMapping(value = "/orders", params = "!pageSize")
   List<Map<String, Object>> orders(Authentication auth) {
     return commerce.orders(auth.getName(), SessionController.staff(auth));
+  }
+
+  @GetMapping(value = "/orders", params = "pageSize")
+  CommerceService.OrderPage ordersPage(
+      Authentication auth, @RequestParam int pageSize, @RequestParam(required = false) String cursor) {
+    return commerce.ordersPage(auth.getName(), SessionController.staff(auth), pageSize, cursor);
   }
 
   @GetMapping("/orders/{id}")

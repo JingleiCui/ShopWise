@@ -76,6 +76,70 @@ class CommerceIntegrationTest {
   }
 
   @Test
+  void pagesOneHundredOrdersWithStableTiesAndThreeQueriesPerPage() {
+    insertHistory(buyer, 100);
+    insertHistory(other, 1);
+    var queries = new ArrayList<String>();
+    var recording = new JdbcTemplate(Objects.requireNonNull(db.getDataSource())) {
+      @Override
+      public List<Map<String, Object>> queryForList(String sql, Object... args) {
+        queries.add(sql);
+        return super.queryForList(sql, args);
+      }
+    };
+    var reader = new CommerceService(recording);
+    var ids = new ArrayList<Object>();
+    String cursor = null;
+    for (int pageIndex = 0; pageIndex < 5; pageIndex++) {
+      queries.clear();
+      var page = reader.ordersPage(buyer, false, 20, cursor);
+      assertEquals(20, page.items().size());
+      assertEquals(3, queries.size());
+      assertTrue(page.items().stream().allMatch(row -> buyer.equals(row.get("buyer"))));
+      assertTrue(page.items().stream().allMatch(row -> ((List<?>) row.get("lines")).size() == 1
+          && ((List<?>) row.get("events")).size() == 2));
+      page.items().forEach(row -> ids.add(row.get("id")));
+      cursor = page.nextCursor();
+      assertEquals(pageIndex == 4, cursor == null);
+    }
+    var expected = java.util.stream.IntStream.iterate(100, n -> n > 0, n -> n - 1)
+        .mapToObj(n -> historyId(buyer) + String.format("%03d", n)).toList();
+    assertEquals(expected, ids);
+    queries.clear();
+    assertEquals(ids, reader.orders(buyer, false).stream().map(row -> row.get("id")).toList());
+    assertEquals(3, queries.size());
+    assertEquals(1, reader.ordersPage(other, false, 20, null).items().size());
+    assertThrows(ResponseStatusException.class, () -> reader.ordersPage(buyer, false, 20, "bad"));
+    assertThrows(ResponseStatusException.class, () -> reader.ordersPage(buyer, false, 101, null));
+  }
+
+  private String historyId(String owner) {
+    return "history-" + owner + "-";
+  }
+
+  private void insertHistory(String owner, int size) {
+    db.update("insert into buyer_carts(buyer) values(?)", owner);
+    String prefix = historyId(owner);
+    db.update("""
+        insert into quotes(id,buyer,revision,expires_at,subtotal,shipping)
+        select ?||lpad(n::text,3,'0'), ?, 0, now(), 20, 0 from generate_series(1, ?) n
+        """, prefix, owner, size);
+    db.update("""
+        insert into quote_lines(quote_id,sku_id,title,label,price,quantity)
+        select id, ?, '商品', '规格', 20, 1 from quotes where buyer=?
+        """, sku, owner);
+    db.update("""
+        insert into orders(id,quote_id,buyer,status,created_at,expires_at)
+        select id, id, buyer, 'COMPLETED', '2026-11-01 12:00:00.123456+00'::timestamptz, now()
+        from quotes where buyer=?
+        """, owner);
+    db.update("""
+        insert into order_events(order_id,status) select id,e.status from orders
+        cross join (values ('PAID'),('COMPLETED')) as e(status) where buyer=?
+        """, owner);
+  }
+
+  @Test
   void replaysAddAndQuoteAfterChangingCart() {
     service.addQuantity(buyer, sku, 1, "retry");
     var quote = service.quote(buyer, "quote-request");

@@ -8,7 +8,7 @@ import org.springframework.core.env.Environment;
 @Profile("prod")
 class ProductionConfiguration {
     ProductionConfiguration(Environment env) {
-        if (env.matchesProfiles("load-fixture", "sandbox"))
+        if (env.matchesProfiles("load-fixture", "sandbox", "product-fixture"))
             throw new IllegalStateException("Development profiles are unavailable in production");
         String secret=env.getProperty("SERVICE_KEY","");
         if (secret.length()<32 || "local-shopwise-agent".equals(secret))

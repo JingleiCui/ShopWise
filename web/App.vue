@@ -43,6 +43,10 @@ import {
   states,
   catalog,
   refresh,
+  loadOrderPage,
+  orderPageIndex,
+  hasNextOrderPage,
+  latestOrder,
   reset,
   stream,
   type Product,
@@ -144,7 +148,6 @@ const contact = computed(
   () => inbox.value.find((c) => c.id === selectedChat.value) || inbox.value[0],
 );
 let pendingTurn: { text: string; id: string } | null = null;
-const latestOrder = computed(() => orders.value[0]);
 const latestAnswer = computed(() => chat.value?.messages.slice().reverse().find((m) => m.role === "assistant"));
 const returnDraft = computed(() => latestAnswer.value?.returnDraft);
 const orderContext = computed(() => returnDraft.value?.order ?? latestAnswer.value?.order);
@@ -172,7 +175,7 @@ async function submitReturnDraft() {
       reason: draftReason.value.trim(),
       requestKey: draft.id,
     });
-    await refresh();
+    await refresh("returns");
   });
 }
 
@@ -273,7 +276,7 @@ async function login() {
         ? "detail"
         : afterLogin.value || "";
     afterLogin.value = "";
-    await refresh();
+    await Promise.all([refreshPanel(), staff.value ? undefined : refresh("cart", "latest")]);
     tell("已登录 " + u.username);
   });
   if (panel.value === "chat" && nextMessage.value) {
@@ -331,19 +334,29 @@ function confirmOrder() {
     quote.value = null;
     panel.value = "orders";
     tell("订单已创建");
-    await refresh();
+    await Promise.all([loadOrderPage(0), refresh("cart", "returns"), catalog()]);
     if (chatQuote.value) {
       chatQuote.value = false;
       await stream("已确认报价", crypto.randomUUID(), () => {}, id);
-      await refresh();
+      await refresh("chat");
     }
   });
 }
 function action(path: string, body: unknown = {}) {
   run(async () => {
     await api(path, "POST", body);
-    await refresh();
-    await catalog();
+    if (path.startsWith("/staff/chats/")) {
+      await refresh("inbox");
+    } else if (path.startsWith("/returns/")) {
+      await refresh("returns");
+      if (path.endsWith("/refund")) await catalog();
+    } else if (path.endsWith("/returns")) {
+      await refresh("orders", "returns");
+    } else {
+      await refresh("orders");
+      if (orderPageIndex.value > 0 && !staff.value) await refresh("latest");
+      if (path.endsWith("/cancel")) await catalog();
+    }
     returnKey.value = "";
     reason.value = "";
     returnQty.value = 1;
@@ -372,10 +385,11 @@ async function send(msg: string) {
         pendingTurn = { text, id: crypto.randomUUID() };
       await stream(text, pendingTurn.id, (s) => (chatStatus.value = s));
       pendingTurn = null;
-      await refresh();
+      await refresh("chat", "cart");
+      if (activeDraft.value) await refresh("returns");
     } catch (e) {
       chatInput.value = text;
-      await refresh().catch(() => {});
+      await refresh("chat").catch(() => {});
       throw e;
     }
   });
@@ -384,7 +398,7 @@ async function send(msg: string) {
 function markResolved(id: string) {
   void run(async () => {
     await api("/chat/messages/" + id + "/resolved", "POST");
-    await refresh();
+    await refresh("chat");
   });
 }
 function chatProduct(obj: any) {
@@ -433,16 +447,30 @@ function key(e: KeyboardEvent) {
     first.focus();
   }
 }
-watch(panel, async (p) => {
+async function refreshPanel(polling = false) {
+  if (panel.value === "chat") {
+    await refresh("chat");
+    if (!polling && panel.value === "chat" && activeDraft.value) await refresh("returns");
+  } else if (panel.value === "orders") {
+    await refresh("orders", "returns");
+  } else if (panel.value === "cart") {
+    if (!polling) await refresh("cart");
+  } else if (panel.value === "staff") {
+    if (tab.value === "订单") await refresh("orders");
+    if (tab.value === "售后") await refresh("returns");
+    if (tab.value === "会话") await refresh("inbox");
+  }
+}
+
+function changeOrderPage(index: number) {
+  return run(async () => { await loadOrderPage(index); });
+}
+
+watch([panel, tab], async ([p], [previousPanel]) => {
   document.body.classList.toggle("locked", !!p);
   await nextTick();
-  dialog.value?.focus();
-  if (
-    ["chat", "staff", "orders", "cart"].includes(p) &&
-    user.value &&
-    !busy.value
-  )
-    refresh().catch((e) => (error.value = e.message));
+  if (p !== previousPanel) dialog.value?.focus();
+  if (user.value && !busy.value) refreshPanel().catch((e) => (error.value = e.message));
 });
 watch(
   () => [chat.value?.messages.length, chatStatus.value, panel.value],
@@ -451,23 +479,33 @@ watch(
     if (chatBody.value) chatBody.value.scrollTop = chatBody.value.scrollHeight;
   },
 );
+let polling = false;
+let mounted = false;
 onMounted(async () => {
+  mounted = true;
   refreshPage();
   window.addEventListener("keydown", key);
-  try {
-    user.value = await api("/me");
-    await refresh();
-  } catch {}
-  poll = setInterval(() => {
-    if (
-      !busy.value &&
-      user.value &&
-      ["chat", "staff", "orders"].includes(panel.value)
-    )
-      refresh().catch(() => {});
+  poll = setInterval(async () => {
+    if (busy.value || polling || !user.value || !["chat", "staff", "orders"].includes(panel.value)) return;
+    polling = true;
+    try {
+      await refreshPanel(true);
+    } catch {
+      // Keep the last successful snapshot until the next update.
+    } finally {
+      polling = false;
+    }
   }, 8000);
+  const previousUser = user.value;
+  try {
+    const me = await api("/me");
+    if (!mounted || user.value !== previousUser) return;
+    user.value = me;
+    await Promise.all([refreshPanel(), staff.value ? undefined : refresh("cart", "latest")]);
+  } catch {}
 });
 onBeforeUnmount(() => {
+  mounted = false;
   clearInterval(poll);
   clearTimeout(timer);
   window.removeEventListener("keydown", key);
@@ -941,6 +979,13 @@ onBeforeUnmount(() => {
               </div></template
             >
           </section>
+          <nav v-if="orderPageIndex > 0 || hasNextOrderPage" class="row" aria-label="订单分页">
+            <button type="button" class="outline" :disabled="busy || orderPageIndex === 0"
+              @click="changeOrderPage(orderPageIndex - 1)">上一页</button>
+            <span>第 {{ orderPageIndex + 1 }} 页</span>
+            <button type="button" class="outline" :disabled="busy || !hasNextOrderPage"
+              @click="changeOrderPage(orderPageIndex + 1)">下一页</button>
+          </nav>
         </div>
         <div
           v-if="panel === 'orders' || (panel === 'staff' && tab === '售后')"
@@ -1062,7 +1107,7 @@ onBeforeUnmount(() => {
                     text: reply,
                   });
                   reply = '';
-                  await refresh();
+                  await refresh('inbox');
                 })
               "
             >

@@ -5,6 +5,7 @@ permissions:
   contents: read
 
 env:
+  COMPOSE_PROJECT_NAME: ci-development
   SHOPWISE_DB_MODE: external
   SHOPWISE_DB_PORT: "25439"
   PORT: "28081"
@@ -55,6 +56,7 @@ jobs:
       - run: uv run --frozen pytest -q
         working-directory: 商城 ShopWise/agent-service
       - run: uv run --frozen python evaluate.py
+        working-directory: 商城 ShopWise/agent-service
       - run: uv run --frozen python evaluate_storefront.py
         working-directory: 商城 ShopWise/agent-service
       - uses: actions/upload-artifact@v4
@@ -67,7 +69,7 @@ jobs:
         if: failure()
         with:
           name: development-logs-${{ matrix.os }}
-          path: 商城 ShopWise/.local/run/shopwise/*.log
+          path: 商城 ShopWise/.local/run/ci-development/*.log
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 2

@@ -17,14 +17,17 @@ class ShopifyRefundReceipts {
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final ShopifyAdminToken adminToken;
+    private final org.springframework.transaction.support.TransactionTemplate receiptTransaction;
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
-    ShopifyRefundReceipts(JdbcTemplate db,ObjectMapper json,ShopifyAdminToken adminToken) {
+    ShopifyRefundReceipts(JdbcTemplate db,ObjectMapper json,ShopifyAdminToken adminToken,
+                          org.springframework.transaction.PlatformTransactionManager transactionManager) {
         this.db=db; this.json=json; this.adminToken=adminToken;
+        this.receiptTransaction = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
     }
 
     void refresh(String shop,String receipt,String order,String line,int quantity) {
-        if (!adminToken.enabled()) return;
+        if (!adminToken.enabled(shop)) return;
         String query="""
             query($id:ID!) { refund(id:$id) {
               id createdAt order { id } duties { amountSet { shopMoney { amount } } }
@@ -38,10 +41,10 @@ class ShopifyRefundReceipts {
             """;
         try {
             var req=HttpRequest.newBuilder(URI.create("https://"+shop+"/admin/api/2026-10/graphql.json"))
-                .timeout(Duration.ofSeconds(5)).header("Content-Type","application/json").header("X-Shopify-Access-Token",adminToken.get())
+                .timeout(Duration.ofSeconds(5)).header("Content-Type","application/json").header("X-Shopify-Access-Token",adminToken.get(shop))
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("query",query,"variables",Map.of("id",receipt))))).build();
             var res=http.send(req,HttpResponse.BodyHandlers.ofString());
-            if (res.statusCode()==401) adminToken.invalidate();
+            if (res.statusCode()==401) adminToken.invalidate(shop);
             if (res.statusCode()!=200) throw new java.io.IOException();
             var envelope=json.readTree(res.body());
             if (envelope.has("errors")) throw new java.io.IOException();
@@ -64,7 +67,7 @@ class ShopifyRefundReceipts {
                     .put("status",tx.path("status").asString("")).put("currency",money.path("currencyCode").asString(""))
                     .put("amount",money.path("amount").asString(""));
             }
-            ingest(shop,data);
+            receiptTransaction.executeWithoutResult(status -> ingest(shop, data));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"退款核对已中断，请稍后重试");

@@ -3,7 +3,7 @@ package com.shopwise.discovery;
 import java.util.ArrayList;
 import java.util.List;
 
-interface CatalogProvider {
+public interface CatalogProvider {
     String name();
     boolean enabled();
     List<Offer> search(String query) throws Exception;
