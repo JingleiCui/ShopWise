@@ -1,5 +1,7 @@
 package com.shopwise;
 
+import com.shopwise.integrations.shopify.ShopifyGids;
+
 import jakarta.servlet.http.*;
 import java.io.IOException;
 import java.net.URI;
@@ -97,8 +99,8 @@ class DiscoveryChat {
         }
         if (!shopId.isEmpty() && input.shop() != null
             || input.shop() != null && !input.shop().matches("[a-z0-9][a-z0-9-]{0,62}\\.myshopify\\.com")
-            || input.orderId() != null && (!MerchantReturns.gid(input.orderId(), "Order") || input.shop() == null)
-            || input.variantId() != null && (!MerchantReturns.gid(input.variantId(), "ProductVariant") || input.shop() == null))
+            || input.orderId() != null && (!ShopifyGids.matches(input.orderId(), "Order") || input.shop() == null)
+            || input.variantId() != null && (!ShopifyGids.matches(input.variantId(), "ProductVariant") || input.shop() == null))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择有效的商家订单");
         // Stable across replicas without disclosing the browser session identifier to the Agent.
         Object publicThread = session.getAttribute(PUBLIC_THREAD);

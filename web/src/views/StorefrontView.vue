@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { defineAsyncComponent, onMounted, ref } from "vue";
-import { api } from "./store";
+import { api } from "../lib/store";
 
 defineProps<{ demo?: boolean }>();
-const DemoStore = defineAsyncComponent(() => import("./App.vue"));
-const Discovery = defineAsyncComponent(() => import("./DiscoveryView.vue"));
-const LocalStore = defineAsyncComponent(() => import("./LocalCommerceView.vue"));
+const DemoStore = defineAsyncComponent(() => import("../features/demo/DemoStoreView.vue"));
+const Discovery = defineAsyncComponent(() => import("../features/discovery/DiscoveryView.vue"));
+const LocalStore = defineAsyncComponent(() => import("../features/local-commerce/LocalCommerceView.vue"));
 const available = ref<boolean>();
 const local = ref(false);
 const failed = ref(false);

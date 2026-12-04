@@ -1,5 +1,7 @@
 package com.shopwise;
 
+import com.shopwise.integrations.shopify.ShopifyGids;
+
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -87,7 +89,7 @@ class ShopifyOrderInbox {
             for (var line : data.path("line_items")) {
                 String title = line.path("title").asString("");
                 String variant = "gid://shopify/ProductVariant/" + line.path("variant_id").asString("");
-                if (variants.size() < 50 && MerchantReturns.gid(variant, "ProductVariant")) variants.add(variant);
+                if (variants.size() < 50 && ShopifyGids.matches(variant, "ProductVariant")) variants.add(variant);
                 if (!title.isBlank() && titles.size() < 20) titles.add(title.substring(0, Math.min(200, title.length())));
             }
             snapshot.put("productTitles", titles);

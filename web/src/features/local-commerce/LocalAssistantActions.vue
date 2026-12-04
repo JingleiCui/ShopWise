@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { api } from "./store";
-import type { LocalAssistantOrder } from "./discovery";
+import { api } from "../../lib/store";
+import type { LocalAssistantOrder } from "../../lib/discovery";
 
 const props = defineProps<{ order: LocalAssistantOrder; taskId: string; preferred: string; disabled: boolean }>();
 const emit = defineEmits<{ updated: [order: LocalAssistantOrder] }>();

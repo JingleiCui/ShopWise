@@ -108,7 +108,12 @@ public class MerchantRegistry {
         return resolve(domain);
     }
 
-    String selectedDomain() {
+    public String returnPolicy(String domain) {
+        Merchant merchant = find(domain);
+        return merchant == null ? "" : merchant.returnPolicy();
+    }
+
+    public String selectedDomain() {
         var merchant = selected();
         if (merchant == null && !configured.isEmpty())
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请先选择商家");

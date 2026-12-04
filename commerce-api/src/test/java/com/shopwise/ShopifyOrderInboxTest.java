@@ -1,5 +1,9 @@
 package com.shopwise;
 
+import com.shopwise.aftersales.support.MerchantSupportService;
+
+import com.shopwise.aftersales.returns.MerchantReturnService;
+
 import static org.junit.jupiter.api.Assertions.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -18,8 +22,8 @@ import org.springframework.web.server.ResponseStatusException;
 class ShopifyOrderInboxTest {
     @Autowired ShopifyOrderInbox inbox;
     @Autowired JdbcTemplate db;
-    @Autowired MerchantSupport support;
-    @Autowired MerchantReturns returns;
+    @Autowired MerchantSupportService support;
+    @Autowired MerchantReturnService returns;
     @Autowired MerchantCheckout checkout;
     @Autowired MerchantOrderProjection projection;
     private static final String SHOP="regression.myshopify.com";
@@ -48,7 +52,7 @@ class ShopifyOrderInboxTest {
         String customer="gid://shopify/Customer/340";
         db.update("insert into merchant_orders values (?,?,?,now(),'{}')",SHOP,order,customer);
         db.update("insert into merchant_binding values (?,?,?)",SHOP,buyer,customer);
-        var request=new MerchantSupport.Request(java.util.UUID.randomUUID(),order,"配送咨询");
+        var request=new MerchantSupportService.Request(java.util.UUID.randomUUID(),order,"配送咨询");
         assertThrows(ResponseStatusException.class,()->support.open(()->other,request));
         assertEquals("OPEN",support.open(()->buyer,request).get("status"));
         assertEquals("OPEN",support.open(()->buyer,request).get("status"));
@@ -56,7 +60,7 @@ class ShopifyOrderInboxTest {
         assertTrue(support.own(()->other).isEmpty());
         assertThrows(ResponseStatusException.class,()->support.queue(()->staff));
         db.update("insert into merchant_staff values (?,?)",SHOP,staff);
-        support.answer(()->staff,request.requestId(),new MerchantSupport.Answer("已核实",true));
+        support.answer(()->staff,request.requestId(),new MerchantSupportService.Answer("已核实",true));
         assertEquals("CLOSED",support.own(()->buyer).get(0).get("status"));
     }
 
@@ -86,11 +90,11 @@ class ShopifyOrderInboxTest {
             """,SHOP,order,customer);
         db.update("insert into merchant_binding values (?,?,?)",SHOP,buyer,customer);
         db.update("insert into merchant_staff values (?,?)",SHOP,staff);
-        var request=new MerchantReturns.Application(java.util.UUID.randomUUID(),order,line,1,"尺码不合");
-        var alternate=new MerchantReturns.Application(java.util.UUID.randomUUID(),order,line,1,"尺寸问题");
-        var excess=new MerchantReturns.Application(java.util.UUID.randomUUID(),order,line,2,"数量超限");
-        var review=new MerchantReturns.Decision(null,null);
-        var reconcile=new MerchantReturns.Decision(null,refund);
+        var request=new MerchantReturnService.Application(java.util.UUID.randomUUID(),order,line,1,"尺码不合");
+        var alternate=new MerchantReturnService.Application(java.util.UUID.randomUUID(),order,line,1,"尺寸问题");
+        var excess=new MerchantReturnService.Application(java.util.UUID.randomUUID(),order,line,2,"数量超限");
+        var review=new MerchantReturnService.Decision(null,null);
+        var reconcile=new MerchantReturnService.Decision(null,refund);
         assertThrows(ResponseStatusException.class,()->returns.open(()->staff,request));
         assertEquals("REQUESTED",returns.open(()->buyer,request).get("status"));
         assertEquals("REQUESTED",returns.open(()->buyer,request).get("status"));

@@ -12,10 +12,18 @@ ShopWise 是面向综合电商的对话购物助手。平台入口负责跨店�
 
 | 入口 | 当前行为 | 主要实现 |
 |---|---|---|
-| `/#/` 与 `/#/demo` | 开启演示后显示综合商城。本地目录、模拟购物车、报价、下单、付款和退款有可重放的演示流程。普通环境首页根据 `/api/storefront` 返回的开关选择商城或在线目录 | `web/StorefrontView.vue`、`web/App.vue`、`CatalogSeed`、`CommerceService`、`ChatGateway` |
-| `/#/discover` | 在线商品检索、详情、规格比较和助手抽屉。默认货架仍从阅读灯开始。在线助手公开选购与本人订单查询可在同一窗口进行，浏览器对话记录目前在组件内存中 | `web/DiscoveryView.vue`、`DiscoveryController`、`DiscoveryChat`、`agent-service/discovery.py` |
-| `/#/merchant` | 合作店商品、报价与托管结账，以及买家绑定、订单、退货和人工服务。真实使用依赖店铺安装、授权和回调配置 | `web/MerchantView.vue`、`ShopifyBuyerBinding`、`MerchantCheckout`、`MerchantAssistant`、`MerchantReturns`、`MerchantSupport` |
+| `/#/` 与 `/#/demo` | 开启演示后显示综合商城。本地目录、模拟购物车、报价、下单、付款和退款有可重放的演示流程。普通环境首页根据 `/api/storefront` 返回的开关选择商城或在线目录 | `web/src/views/StorefrontView.vue`、`web/src/features/demo/DemoStoreView.vue`、`CatalogSeed`、`CommerceService`、`ChatGateway` |
+| `/#/discover` | 在线商品检索、详情、规格比较和助手抽屉。默认货架仍从阅读灯开始。在线助手公开选购与本人订单查询可在同一窗口进行，浏览器对话记录目前在组件内存中 | `web/src/features/discovery/DiscoveryView.vue`、`DiscoveryController`、`DiscoveryChat`、`agent-service/discovery.py` |
+| `/#/merchant` | 合作店商品、报价与托管结账，以及买家绑定、订单、退货和人工服务。真实使用依赖店铺安装、授权和回调配置 | `web/src/features/merchant/MerchantView.vue`、`ShopifyBuyerBinding`、`MerchantCheckout`、`MerchantAssistant`、`MerchantReturnService`、`MerchantSupportService` |
 | `/#/local` 与 `/#/discover?shop=cedar` | `SHOPWISE_LOCAL_FIXTURES=true` 时，本地首页支持搜索、比较、模拟报价付款、分包、退货退款和人工工单。店铺对话支持查本人订单及售后，恢复公开选购任务 | `LocalCommerceView.vue`、`LocalCatalog`、`LocalCheckout`、`LocalAfterSales`、V17–V21 |
+
+### 前端目录
+
+`web/src/main.ts` 注册页面路由。首页分流在 `views/StorefrontView.vue`；演示、在线发现、本地交易和商家分别在 `features/` 下。页头和页脚位于 `components/`，共享请求及状态在 `lib/`，通用样式在 `styles/`。浏览器测试位于 `web/tests/`。
+
+### 合作店售后边界
+
+`aftersales/returns` 内的 Controller 装配买家和店员 HTTP 入口，Service 处理退货申请、幂等与状态推进，Repository 持有店铺范围内的查询、行锁和审计写入。助手通过 Service 读取退货和剩余数量。退款回执刷新由 Shopify 集成负责。合作店工单位于 `aftersales/support`，同样通过 Controller、Service 和 Repository 分离路由、权限和 SQL。前端退货组件通过 `useMerchantReturns` 管理查询和提交状态。
 
 ### 运行链路与权责
 

@@ -1,5 +1,7 @@
 package com.shopwise;
 
+import com.shopwise.integrations.shopify.ShopifyGids;
+
 import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.*;
@@ -13,7 +15,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
 @Component
-class ShopifyRefundReceipts {
+public class ShopifyRefundReceipts {
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final ShopifyAdminToken adminToken;
@@ -26,7 +28,7 @@ class ShopifyRefundReceipts {
         this.receiptTransaction = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
     }
 
-    void refresh(String shop,String receipt,String order,String line,int quantity) {
+    public void refresh(String shop,String receipt,String order,String line,int quantity) {
         if (!adminToken.enabled(shop)) return;
         String query="""
             query($id:ID!) { refund(id:$id) {
@@ -80,7 +82,7 @@ class ShopifyRefundReceipts {
     void ingest(String shop,JsonNode refund) {
         String id=refund.path("admin_graphql_api_id").asString("");
         String order="gid://shopify/Order/"+refund.path("order_id").asString("");
-        if (!MerchantReturns.gid(id,"Refund") || !MerchantReturns.gid(order,"Order")) throw new IllegalArgumentException();
+        if (!ShopifyGids.matches(id,"Refund") || !ShopifyGids.matches(order,"Order")) throw new IllegalArgumentException();
         java.time.OffsetDateTime sourceCreated;
         try { sourceCreated=java.time.OffsetDateTime.parse(refund.path("created_at").asString("")); }
         catch (java.time.DateTimeException invalid) { return; }
@@ -89,7 +91,7 @@ class ShopifyRefundReceipts {
         var line=lines.get(0);
         String lineId="gid://shopify/LineItem/"+line.path("line_item_id").asString("");
         int quantity=line.path("quantity").asInt(0);
-        if (!MerchantReturns.gid(lineId,"LineItem") || quantity<1) return;
+        if (!ShopifyGids.matches(lineId,"LineItem") || quantity<1) return;
         if (refund.path("order_adjustments").size()>0 || refund.path("refund_shipping_lines").size()>0 || refund.path("duties").size()>0) return;
         BigDecimal amount=BigDecimal.ZERO;
         String currency=null;
@@ -134,7 +136,7 @@ class ShopifyRefundReceipts {
             String numeric=line.path("id").asString("");
             String id="gid://shopify/LineItem/"+numeric;
             long quantity=Math.min(line.path("quantity").asInt(0),shipped.getOrDefault(numeric,0L));
-            if (quantity>0 && MerchantReturns.gid(id,"LineItem"))
+            if (quantity>0 && ShopifyGids.matches(id,"LineItem"))
                 lines.add(Map.of("id",id,"quantity",quantity,"title",line.path("name").asString("商品")));
         }
         return lines;

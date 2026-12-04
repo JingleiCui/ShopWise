@@ -1,5 +1,7 @@
 package com.shopwise;
 
+import com.shopwise.aftersales.returns.MerchantReturnService;
+
 import jakarta.servlet.http.HttpSession;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -28,11 +30,11 @@ class MerchantAssistant {
     private static final Pattern PRE_SALE = Pattern.compile("想找|帮我找|推荐|想买|买之前|(?:这[两几]?款|商品).{0,10}(?:发货|退货|配送|能退|退款|售后)");
     private final ShopifyBuyerBinding binding;
     private final ShopifyOrderInbox orders;
-    private final MerchantReturns returns;
+    private final MerchantReturnService returns;
     private final MerchantRegistry merchants;
     private final MerchantControls controls;
 
-    MerchantAssistant(ShopifyBuyerBinding binding, ShopifyOrderInbox orders, MerchantReturns returns,
+    MerchantAssistant(ShopifyBuyerBinding binding, ShopifyOrderInbox orders, MerchantReturnService returns,
                       MerchantRegistry merchants, MerchantControls controls) {
         this.binding = binding;
         this.orders = orders;

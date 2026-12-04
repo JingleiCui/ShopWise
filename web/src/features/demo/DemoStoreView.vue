@@ -50,7 +50,7 @@ import {
   reset,
   stream,
   type Product,
-} from "./store";
+} from "../../lib/store";
 const cats = ["全部", "数码", "服饰", "家居"],
   icons = [Layers3, Headphones, Shirt, LampDesk],
   cat = ref("全部"),
@@ -1230,5 +1230,5 @@ onBeforeUnmount(() => {
   </div>
 </template>
 
-<style scoped src="./style.css"></style>
+<style scoped src="./demo-store.css"></style>
 <style scoped src="./platform.css"></style>

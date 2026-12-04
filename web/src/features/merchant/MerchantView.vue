@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { api, ApiError } from "./store";
-import { merchantPath, type Merchant } from "./discovery";
+import { api, ApiError } from "../../lib/store";
+import { merchantPath, type Merchant } from "../../lib/discovery";
 import MerchantReturns from "./MerchantReturns.vue";
-import StoreHeader from "./StoreHeader.vue";
-import StoreFooter from "./StoreFooter.vue";
+import StoreHeader from "../../components/StoreHeader.vue";
+import StoreFooter from "../../components/StoreFooter.vue";
 import { Link2, Package, RotateCcw, MessageSquare } from "lucide-vue-next";
 interface Product {id:string;product:string;variant:string;amount:string;currency:string}
 interface Quote {id:string;cost:{totalAmount:{amount:string;currencyCode:string}}}

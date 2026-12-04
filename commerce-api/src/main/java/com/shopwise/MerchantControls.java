@@ -1,17 +1,19 @@
 package com.shopwise;
 
+import com.shopwise.aftersales.support.MerchantSupportService;
+
 import java.security.Principal;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.bind.annotation.*;
 
 @Service
-class MerchantControls {
+public class MerchantControls {
     private final JdbcTemplate db;
 
     MerchantControls(JdbcTemplate db) { this.db = db; }
 
-    boolean paused(String shop) {
+    public boolean paused(String shop) {
         return Boolean.TRUE.equals(db.queryForObject(
             "select exists(select 1 from merchant_controls where shop=? and returns_paused)", Boolean.class, shop));
     }
@@ -29,10 +31,10 @@ class MerchantControls {
 class MerchantControlsController {
     record Controls(Boolean returnsPaused) {}
     private final MerchantRegistry merchants;
-    private final MerchantSupport support;
+    private final MerchantSupportService support;
     private final MerchantControls controls;
 
-    MerchantControlsController(MerchantRegistry merchants, MerchantSupport support, MerchantControls controls) {
+    MerchantControlsController(MerchantRegistry merchants, MerchantSupportService support, MerchantControls controls) {
         this.merchants = merchants;
         this.support = support;
         this.controls = controls;

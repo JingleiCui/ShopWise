@@ -1,5 +1,7 @@
 package com.shopwise;
 
+import com.shopwise.integrations.shopify.ShopifyGids;
+
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.*;
@@ -131,7 +133,7 @@ class ShopifyReconciliation {
                 String title = line.path("title").asString("");
                 if (!title.isBlank()) titles.add(title.substring(0, Math.min(200, title.length())));
                 String variant = line.path("variant").path("id").asString("");
-                if (MerchantReturns.gid(variant, "ProductVariant")) variants.add(variant);
+                if (ShopifyGids.matches(variant, "ProductVariant")) variants.add(variant);
             }
             snapshot.put("productTitles", titles);
             snapshot.put("productVariants", variants);
@@ -155,7 +157,7 @@ class ShopifyReconciliation {
                 var line=entry.path("lineItem");
                 String id=line.path("id").asString("");
                 int quantity=entry.path("quantity").asInt(0);
-                if (!MerchantReturns.gid(id,"LineItem") || quantity<1) continue;
+                if (!ShopifyGids.matches(id,"LineItem") || quantity<1) continue;
                 var existing=shipped.computeIfAbsent(id,k->new HashMap<>(Map.of("id",id,"title",line.path("title").asString("商品"),"quantity",0)));
                 existing.put("quantity",(Integer)existing.get("quantity")+quantity);
             }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { api, ApiError, money, states } from "./store";
+import { api, ApiError, money, states } from "../../lib/store";
 import LocalSupportPanel from "./LocalSupportPanel.vue";
 
 type Shop = { id: string; name: string; transactional: boolean };

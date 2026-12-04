@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import { api } from "./store";
+import { api } from "../../lib/store";
 
 type Ticket = { id: string; status: string; reason: string; reply?: string; orderId?: string; number?: string; orderStatus?: string };
 const props = defineProps<{ orderId?: string; tickets?: Ticket[]; staff?: boolean }>();

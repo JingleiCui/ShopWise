@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
-import { api, ApiError, money, states } from "./store";
+import { api, ApiError, money, states } from "../../lib/store";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Check, GitCompareArrows, MapPin, MessageCircle, Search, SlidersHorizontal, X } from "lucide-vue-next";
 import DiscoveryPhoto from "./DiscoveryPhoto.vue";
-import LocalAssistantActions from "./LocalAssistantActions.vue";
-import StoreHeader from "./StoreHeader.vue";
-import StoreFooter from "./StoreFooter.vue";
+import LocalAssistantActions from "../local-commerce/LocalAssistantActions.vue";
+import StoreHeader from "../../components/StoreHeader.vue";
+import StoreFooter from "../../components/StoreFooter.vue";
 import {
   askAssistant, budgetText, fresh, keyOf, merchantPath, priceText, referenceText, searchCatalog, sourceName, stockText, verifyOffer,
   type AssistantResult, type Offer, type OrderChoice,
-} from "./discovery";
+} from "../../lib/discovery";
 
 const photoSource = "https://commons.wikimedia.org/wiki/File:Type_1227_desk_lamp,_Anglepoise,_designed_by_George_Carwardine,_manufactured_by_Herbert_Terry_and_Sons,_1935_-_Design_Museum,_Kensington_-_London_-_DSC01571.jpg";
 const params = new URLSearchParams(location.hash.split("?")[1]);
